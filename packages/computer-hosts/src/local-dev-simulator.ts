@@ -361,11 +361,159 @@ export function createLocalDevSandboxHost(
   };
 }
 
+const MIN_NON_LOOPBACK_TOKEN_LENGTH = 32;
+const LOCAL_DEV_DEFAULT_TOKEN_SET: ReadonlySet<string> = new Set(
+  Object.values(LOCAL_DEV_DEFAULTS),
+);
+
+export function isLoopbackHost(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase();
+  return (
+    normalized === "127.0.0.1" ||
+    normalized === "::1" ||
+    normalized === "[::1]" ||
+    normalized === "localhost"
+  );
+}
+
+export function assertValidBindTokens(options: {
+  hostname: string;
+  hostAuthToken?: string;
+  publishedMcpAuthToken?: string;
+  mcpAuthToken?: string;
+}): void {
+  if (isLoopbackHost(options.hostname)) return;
+
+  const entries: ReadonlyArray<readonly [string, string]> = [
+    ["SANDBOX_HOST_AUTH_TOKEN", options.hostAuthToken?.trim() ?? ""],
+    ["PUBLISHED_MCP_AUTH_TOKEN", options.publishedMcpAuthToken?.trim() ?? ""],
+    ["MCP_AUTH_TOKEN", options.mcpAuthToken?.trim() ?? ""],
+  ];
+
+  for (const [name, value] of entries) {
+    if (!value) {
+      throw new Error(
+        `Non-loopback bind requires explicit ${name} (>= ${MIN_NON_LOOPBACK_TOKEN_LENGTH} chars).`,
+      );
+    }
+    if (LOCAL_DEV_DEFAULT_TOKEN_SET.has(value)) {
+      throw new Error(
+        `Non-loopback bind refuses default local dev value for ${name}.`,
+      );
+    }
+    if (value.length < MIN_NON_LOOPBACK_TOKEN_LENGTH) {
+      throw new Error(
+        `Non-loopback bind requires ${name} to be at least ${MIN_NON_LOOPBACK_TOKEN_LENGTH} characters.`,
+      );
+    }
+  }
+
+  const publishedToken = entries[1]![1];
+  if (publishedToken.startsWith("taksrv_")) {
+    throw new Error(
+      "Non-loopback bind refuses PUBLISHED_MCP_AUTH_TOKEN starting with reserved taksrv_ prefix.",
+    );
+  }
+
+  const uniqueValues = new Set(entries.map(([, value]) => value));
+  if (uniqueValues.size !== entries.length) {
+    throw new Error(
+      "Non-loopback bind requires SANDBOX_HOST_AUTH_TOKEN, PUBLISHED_MCP_AUTH_TOKEN, and MCP_AUTH_TOKEN to be distinct.",
+    );
+  }
+}
+
+export interface SimulatorRuntimeConfig {
+  hostname: string;
+  port: number;
+  workspaceRoot: string;
+  hostAuthToken: string;
+  publishedMcpAuthToken: string;
+  mcpAuthToken: string;
+  hasExplicitTokens: boolean;
+  takosApiUrl?: string;
+  takosToken?: string;
+  trustRoutedGuiApi: boolean;
+}
+
+export function resolveSimulatorRuntimeConfig(
+  env: Record<string, string | undefined>,
+): SimulatorRuntimeConfig {
+  const hostname = env.HOST?.trim() || LOCAL_DEV_HOST;
+  const port = Number.parseInt(env.PORT ?? `${DEFAULT_LOCAL_PORT}`, 10);
+  const workspaceRoot =
+    env.TAKOS_COMPUTER_LOCAL_WORKSPACE?.trim() || DEFAULT_LOCAL_WORKSPACE_ROOT;
+
+  const rawHostToken = env.SANDBOX_HOST_AUTH_TOKEN?.trim();
+  const rawPublishedToken = env.PUBLISHED_MCP_AUTH_TOKEN?.trim();
+  const rawMcpToken = env.MCP_AUTH_TOKEN?.trim();
+  const hasExplicitTokens = Boolean(
+    rawHostToken || rawPublishedToken || rawMcpToken,
+  );
+
+  if (!isLoopbackHost(hostname)) {
+    assertValidBindTokens({
+      hostname,
+      hostAuthToken: rawHostToken,
+      publishedMcpAuthToken: rawPublishedToken,
+      mcpAuthToken: rawMcpToken,
+    });
+  }
+
+  const hostAuthToken = rawHostToken || LOCAL_DEV_DEFAULTS.hostAuthToken;
+  const publishedMcpAuthToken =
+    rawPublishedToken || LOCAL_DEV_DEFAULTS.publishedMcpAuthToken;
+  const mcpAuthToken = rawMcpToken || LOCAL_DEV_DEFAULTS.mcpAuthToken;
+
+  return {
+    hostname,
+    port,
+    workspaceRoot,
+    hostAuthToken,
+    publishedMcpAuthToken,
+    mcpAuthToken,
+    hasExplicitTokens,
+    takosApiUrl: env.TAKOS_API_URL ?? undefined,
+    takosToken: env.TAKOS_TOKEN ?? undefined,
+    trustRoutedGuiApi: env.TAKOS_TRUST_ROUTED_GUI_API === "1",
+  };
+}
+
+export function formatStartupBanner(config: SimulatorRuntimeConfig): string[] {
+  const displayHost = config.hostname === "0.0.0.0" ? "127.0.0.1" : config.hostname;
+  const lines = [
+    `takos-computer local simulator listening on ${config.hostname}:${config.port}`,
+  ];
+  if (isLoopbackHost(config.hostname) && !config.hasExplicitTokens) {
+    lines.push(
+      `dashboard: http://${displayHost}:${config.port}/gui (loopback default dev token active)`,
+    );
+    lines.push(
+      `published MCP: http://${displayHost}:${config.port}/mcp (loopback default dev token active)`,
+    );
+  } else {
+    lines.push(
+      `dashboard: http://${displayHost}:${config.port}/gui (authenticate with configured SANDBOX_HOST_AUTH_TOKEN)`,
+    );
+    lines.push(
+      `published MCP: http://${displayHost}:${config.port}/mcp (authenticate with configured PUBLISHED_MCP_AUTH_TOKEN)`,
+    );
+  }
+  lines.push(`workspace root: ${config.workspaceRoot}`);
+  return lines;
+}
+
 export function startLocalDevSandboxHost(
   options: LocalDevSimulatorOptions & { hostname?: string; port?: number } = {},
 ): LocalDevSandboxHost & { server: BunServer } {
-  const host = createLocalDevSandboxHost(options);
   const hostname = options.hostname?.trim() || LOCAL_DEV_HOST;
+  assertValidBindTokens({
+    hostname,
+    hostAuthToken: options.hostAuthToken,
+    publishedMcpAuthToken: options.publishedMcpAuthToken,
+    mcpAuthToken: options.mcpAuthToken,
+  });
+  const host = createLocalDevSandboxHost(options);
   const port = options.port ?? DEFAULT_LOCAL_PORT;
   const server = bunLike().serve({
     hostname,
@@ -390,44 +538,18 @@ export function sessionWorkspaceSegment(value: string): string {
   return `s-${btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "")}`;
 }
 
-function readEnvOrDefault(name: string, fallback: string): string {
-  const value = process.env[name]?.trim();
-  return value || fallback;
-}
-
 if (import.meta.main) {
-  const hostname = readEnvOrDefault("HOST", LOCAL_DEV_HOST);
-  const port = Number.parseInt(
-    process.env.PORT ?? `${DEFAULT_LOCAL_PORT}`,
-    10,
-  );
-  const workspaceRoot = readEnvOrDefault(
-    "TAKOS_COMPUTER_LOCAL_WORKSPACE",
-    DEFAULT_LOCAL_WORKSPACE_ROOT,
-  );
-  const hostAuthToken = readEnvOrDefault(
-    "SANDBOX_HOST_AUTH_TOKEN",
-    LOCAL_DEV_DEFAULTS.hostAuthToken,
-  );
-  const publishedMcpAuthToken = readEnvOrDefault(
-    "PUBLISHED_MCP_AUTH_TOKEN",
-    LOCAL_DEV_DEFAULTS.publishedMcpAuthToken,
-  );
-  const mcpAuthToken = readEnvOrDefault(
-    "MCP_AUTH_TOKEN",
-    LOCAL_DEV_DEFAULTS.mcpAuthToken,
-  );
-
+  const config = resolveSimulatorRuntimeConfig(process.env);
   const started = startLocalDevSandboxHost({
-    hostname,
-    port,
-    workspaceRoot,
-    hostAuthToken,
-    publishedMcpAuthToken,
-    mcpAuthToken,
-    takosApiUrl: process.env.TAKOS_API_URL ?? undefined,
-    takosToken: process.env.TAKOS_TOKEN ?? undefined,
-    trustRoutedGuiApi: process.env.TAKOS_TRUST_ROUTED_GUI_API === "1",
+    hostname: config.hostname,
+    port: config.port,
+    workspaceRoot: config.workspaceRoot,
+    hostAuthToken: config.hostAuthToken,
+    publishedMcpAuthToken: config.publishedMcpAuthToken,
+    mcpAuthToken: config.mcpAuthToken,
+    takosApiUrl: config.takosApiUrl,
+    takosToken: config.takosToken,
+    trustRoutedGuiApi: config.trustRoutedGuiApi,
   });
 
   const shutdown = () => {
@@ -437,14 +559,9 @@ if (import.meta.main) {
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
 
-  console.log(
-    `takos-computer local simulator listening on ${hostname}:${port}`,
-  );
-  console.log(
-    `dashboard: http://${hostname === "0.0.0.0" ? "127.0.0.1" : hostname}:${port}/gui?authToken=${hostAuthToken}`,
-  );
-  console.log(`published MCP bearer token: ${publishedMcpAuthToken}`);
-  console.log(`workspace root: ${workspaceRoot}`);
+  for (const line of formatStartupBanner(config)) {
+    console.log(line);
+  }
 }
 
 type BunServer = {

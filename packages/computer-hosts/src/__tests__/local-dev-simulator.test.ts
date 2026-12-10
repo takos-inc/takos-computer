@@ -1,10 +1,15 @@
 import { expect, test } from "bun:test";
 
 import {
+  assertValidBindTokens,
   createLocalDevSandboxHost,
+  formatStartupBanner,
+  isLoopbackHost,
   LOCAL_DEV_HOST,
   LOCAL_DEV_DEFAULTS,
+  resolveSimulatorRuntimeConfig,
   sessionWorkspaceSegment,
+  startLocalDevSandboxHost,
 } from "../local-dev-simulator.ts";
 import { makeTempDir, remove } from "./fs-helpers.ts";
 
@@ -14,6 +19,10 @@ const MCP_AUTH_TOKEN = "test-mcp-token";
 
 test("local dev simulator is loopback-only and maps ids injectively", () => {
   expect(LOCAL_DEV_HOST).toEqual("127.0.0.1");
+  expect(isLoopbackHost("127.0.0.1")).toBe(true);
+  expect(isLoopbackHost("::1")).toBe(true);
+  expect(isLoopbackHost("localhost")).toBe(true);
+  expect(isLoopbackHost("0.0.0.0")).toBe(false);
   expect(sessionWorkspaceSegment("a/b")).not.toEqual(
     sessionWorkspaceSegment("a?b"),
   );
@@ -23,6 +32,106 @@ test("local dev simulator is loopback-only and maps ids injectively", () => {
   expect(() => sessionWorkspaceSegment("x".repeat(181))).toThrow(
     "workspace session name must be 1..180 UTF-8 bytes",
   );
+});
+
+test("non-loopback bind fails closed on missing, default, short, duplicate, or taksrv_-prefixed tokens", () => {
+  const hostToken = "h".repeat(32);
+  const publishedToken = "p".repeat(32);
+  const mcpToken = "m".repeat(32);
+
+  // Missing tokens
+  expect(() =>
+    resolveSimulatorRuntimeConfig({ HOST: "0.0.0.0" })
+  ).toThrow(/SANDBOX_HOST_AUTH_TOKEN/);
+
+  expect(() =>
+    startLocalDevSandboxHost({ hostname: "0.0.0.0", port: 0 })
+  ).toThrow(/SANDBOX_HOST_AUTH_TOKEN/);
+
+  // Default dev token rejected
+  expect(() =>
+    resolveSimulatorRuntimeConfig({
+      HOST: "0.0.0.0",
+      SANDBOX_HOST_AUTH_TOKEN: LOCAL_DEV_DEFAULTS.hostAuthToken,
+      PUBLISHED_MCP_AUTH_TOKEN: publishedToken,
+      MCP_AUTH_TOKEN: mcpToken,
+    })
+  ).toThrow(/default local dev value/);
+
+  // Short token (< 32 chars) rejected
+  expect(() =>
+    resolveSimulatorRuntimeConfig({
+      HOST: "0.0.0.0",
+      SANDBOX_HOST_AUTH_TOKEN: "short-token",
+      PUBLISHED_MCP_AUTH_TOKEN: publishedToken,
+      MCP_AUTH_TOKEN: mcpToken,
+    })
+  ).toThrow(/at least 32 characters/);
+
+  // Duplicate tokens rejected
+  expect(() =>
+    resolveSimulatorRuntimeConfig({
+      HOST: "0.0.0.0",
+      SANDBOX_HOST_AUTH_TOKEN: hostToken,
+      PUBLISHED_MCP_AUTH_TOKEN: hostToken,
+      MCP_AUTH_TOKEN: mcpToken,
+    })
+  ).toThrow(/distinct/);
+
+  // Reserved taksrv_ prefix rejected for PUBLISHED_MCP_AUTH_TOKEN
+  expect(() =>
+    resolveSimulatorRuntimeConfig({
+      HOST: "0.0.0.0",
+      SANDBOX_HOST_AUTH_TOKEN: hostToken,
+      PUBLISHED_MCP_AUTH_TOKEN: `taksrv_${"p".repeat(28)}`,
+      MCP_AUTH_TOKEN: mcpToken,
+    })
+  ).toThrow(/taksrv_/);
+
+  // Valid distinct >= 32-char tokens succeed
+  const valid = resolveSimulatorRuntimeConfig({
+    HOST: "0.0.0.0",
+    SANDBOX_HOST_AUTH_TOKEN: hostToken,
+    PUBLISHED_MCP_AUTH_TOKEN: publishedToken,
+    MCP_AUTH_TOKEN: mcpToken,
+  });
+  expect(valid.hostname).toBe("0.0.0.0");
+  expect(valid.hasExplicitTokens).toBe(true);
+  expect(() =>
+    assertValidBindTokens({
+      hostname: "0.0.0.0",
+      hostAuthToken: hostToken,
+      publishedMcpAuthToken: publishedToken,
+      mcpAuthToken: mcpToken,
+    })
+  ).not.toThrow();
+});
+
+test("startup banner never prints explicit or non-loopback bearer tokens in cleartext", () => {
+  const hostToken = "explicit-host-secret-token-0123456789";
+  const publishedToken = "explicit-published-secret-token-0123456789";
+  const mcpToken = "explicit-internal-mcp-secret-token-0123456789";
+
+  for (const host of ["127.0.0.1", "0.0.0.0"]) {
+    const config = resolveSimulatorRuntimeConfig({
+      HOST: host,
+      SANDBOX_HOST_AUTH_TOKEN: hostToken,
+      PUBLISHED_MCP_AUTH_TOKEN: publishedToken,
+      MCP_AUTH_TOKEN: mcpToken,
+    });
+    const output = formatStartupBanner(config).join("\n");
+    expect(output).not.toContain(hostToken);
+    expect(output).not.toContain(publishedToken);
+    expect(output).not.toContain(mcpToken);
+    expect(output).not.toContain("authToken=");
+  }
+
+  // Loopback defaults also avoid printing raw token values in URLs or logs
+  const loopbackDefault = resolveSimulatorRuntimeConfig({});
+  const defaultOutput = formatStartupBanner(loopbackDefault).join("\n");
+  expect(defaultOutput).not.toContain(LOCAL_DEV_DEFAULTS.hostAuthToken);
+  expect(defaultOutput).not.toContain(LOCAL_DEV_DEFAULTS.publishedMcpAuthToken);
+  expect(defaultOutput).not.toContain("authToken=");
 });
 
 test("local dev simulator preserves a stopped session for its original owner's recovery", async () => {

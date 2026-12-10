@@ -6,7 +6,7 @@ services:
     image: takos-computer:local
     restart: unless-stopped
     ports:
-      - "${TAKOS_COMPUTER_PORT:-8788}:8788"
+      - "${TAKOS_COMPUTER_BIND_HOST:-127.0.0.1}:${TAKOS_COMPUTER_PORT:-8788}:8788"
     env_file:
       - path: .env
         required: false
@@ -14,9 +14,9 @@ services:
       HOST: "0.0.0.0"
       PORT: "8788"
       TAKOS_COMPUTER_LOCAL_WORKSPACE: /data/workspaces
-      SANDBOX_HOST_AUTH_TOKEN: "${SANDBOX_HOST_AUTH_TOKEN:-local-host-token}"
-      PUBLISHED_MCP_AUTH_TOKEN: "${PUBLISHED_MCP_AUTH_TOKEN:-local-published-mcp-token}"
-      MCP_AUTH_TOKEN: "${MCP_AUTH_TOKEN:-local-mcp-token}"
+      SANDBOX_HOST_AUTH_TOKEN: "${SANDBOX_HOST_AUTH_TOKEN:?SANDBOX_HOST_AUTH_TOKEN is required}"
+      PUBLISHED_MCP_AUTH_TOKEN: "${PUBLISHED_MCP_AUTH_TOKEN:?PUBLISHED_MCP_AUTH_TOKEN is required}"
+      MCP_AUTH_TOKEN: "${MCP_AUTH_TOKEN:?MCP_AUTH_TOKEN is required}"
       TAKOS_API_URL: "${TAKOS_API_URL:-}"
       TAKOS_TOKEN: "${TAKOS_TOKEN:-}"
     volumes:
@@ -44,13 +44,13 @@ services:
     image: takos-sandbox:local
     restart: unless-stopped
     ports:
-      - "${SANDBOX_SERVICE_PORT:-8080}:8080"
+      - "${SANDBOX_SERVICE_BIND_HOST:-127.0.0.1}:${SANDBOX_SERVICE_PORT:-8080}:8080"
     env_file:
       - path: .env
         required: false
     environment:
       PORT: "8080"
-      MCP_AUTH_TOKEN: "${MCP_AUTH_TOKEN:-local-mcp-token}"
+      MCP_AUTH_TOKEN: "${MCP_AUTH_TOKEN:?MCP_AUTH_TOKEN is required}"
       TAKOS_API_URL: "${TAKOS_API_URL:-}"
     volumes:
       - takos-sandbox-workspace:/home/sandbox/workspace

@@ -63,15 +63,18 @@ cd apps/sandbox && bun run start
 
 ### 2. Docker / Docker Compose (Self-Host)
 
+Docker Compose binds published ports to loopback (`127.0.0.1`) by default and fails closed unless all three bearer tokens (`SANDBOX_HOST_AUTH_TOKEN`, `PUBLISHED_MCP_AUTH_TOKEN`, `MCP_AUTH_TOKEN`) are explicitly supplied as distinct secrets of at least 32 characters (and `PUBLISHED_MCP_AUTH_TOKEN` does not start with `taksrv_`). Non-loopback host binds refuse startup if any token is missing, short, duplicated, or matches local dev defaults, and bearer tokens are never logged to stdout.
+
 ```sh
 cp deploy/docker/.env.example deploy/docker/.env
-# Replace the default tokens in deploy/docker/.env before exposing beyond loopback
+# Generate three distinct 48-char hex tokens (e.g. `openssl rand -hex 24`) and set
+# SANDBOX_HOST_AUTH_TOKEN, PUBLISHED_MCP_AUTH_TOKEN, and MCP_AUTH_TOKEN in deploy/docker/.env
 
-docker compose -f deploy/docker/compose.yml up -d --build
+docker compose --env-file deploy/docker/.env -f deploy/docker/compose.yml up -d --build
 ```
 
-- Default service (`takos-computer`): builds the dashboard and runs host + GUI + sandbox MCP on port `8788` with persistent workspaces under `/data/workspaces`.
-- Standalone sandbox profile (`--profile standalone-sandbox`): builds `apps/sandbox/Dockerfile` directly and exposes port `8080`.
+- Default service (`takos-computer`): builds the dashboard and runs host + GUI + sandbox MCP on `127.0.0.1:8788` (override with `TAKOS_COMPUTER_BIND_HOST` / `TAKOS_COMPUTER_PORT`) with persistent workspaces under `/data/workspaces`.
+- Standalone sandbox profile (`--profile standalone-sandbox`): builds `apps/sandbox/Dockerfile` directly and exposes `127.0.0.1:8080` (override with `SANDBOX_SERVICE_BIND_HOST` / `SANDBOX_SERVICE_PORT`).
 
 ### 3. Cloudflare Direct
 
