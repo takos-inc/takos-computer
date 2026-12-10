@@ -1,12 +1,11 @@
 # Security Policy
 
-## 脆弱性の報告
+## Reporting a Vulnerability
 
-セキュリティ上の問題を見つけた場合は、公開 issue ではなく **security@takos.jp** に
-非公開で報告してください。修正が完了するまで詳細を公開しないようお願いします。
+Please report security vulnerabilities privately to **security@takos.jp** rather than opening a public GitHub issue. Do not disclose details publicly until a fix has been released.
 
-## 報告に含めてほしい情報
+## What to Include
 
-- 影響を受ける機能やコンポーネント
-- 再現手順
-- 想定される影響
+- Affected package, route, or container boundary
+- Steps to reproduce or proof of concept
+- Estimated impact and affected deployment targets

@@ -362,12 +362,13 @@ export function createLocalDevSandboxHost(
 }
 
 export function startLocalDevSandboxHost(
-  options: LocalDevSimulatorOptions & { port?: number } = {},
+  options: LocalDevSimulatorOptions & { hostname?: string; port?: number } = {},
 ): LocalDevSandboxHost & { server: BunServer } {
   const host = createLocalDevSandboxHost(options);
+  const hostname = options.hostname?.trim() || LOCAL_DEV_HOST;
   const port = options.port ?? DEFAULT_LOCAL_PORT;
   const server = bunLike().serve({
-    hostname: LOCAL_DEV_HOST,
+    hostname,
     port,
     fetch: (request) => host.fetch(request),
   });
@@ -395,6 +396,7 @@ function readEnvOrDefault(name: string, fallback: string): string {
 }
 
 if (import.meta.main) {
+  const hostname = readEnvOrDefault("HOST", LOCAL_DEV_HOST);
   const port = Number.parseInt(
     process.env.PORT ?? `${DEFAULT_LOCAL_PORT}`,
     10,
@@ -416,7 +418,8 @@ if (import.meta.main) {
     LOCAL_DEV_DEFAULTS.mcpAuthToken,
   );
 
-  startLocalDevSandboxHost({
+  const started = startLocalDevSandboxHost({
+    hostname,
     port,
     workspaceRoot,
     hostAuthToken,
@@ -427,11 +430,18 @@ if (import.meta.main) {
     trustRoutedGuiApi: process.env.TAKOS_TRUST_ROUTED_GUI_API === "1",
   });
 
+  const shutdown = () => {
+    started.server.stop(true);
+    process.exit(0);
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+
   console.log(
-    `takos-computer local simulator listening on ${LOCAL_DEV_HOST}:${port}`,
+    `takos-computer local simulator listening on ${hostname}:${port}`,
   );
   console.log(
-    `dashboard: http://127.0.0.1:${port}/gui?authToken=${hostAuthToken}`,
+    `dashboard: http://${hostname === "0.0.0.0" ? "127.0.0.1" : hostname}:${port}/gui?authToken=${hostAuthToken}`,
   );
   console.log(`published MCP bearer token: ${publishedMcpAuthToken}`);
   console.log(`workspace root: ${workspaceRoot}`);

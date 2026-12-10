@@ -11,3 +11,4 @@ packages/dashboard/dist/
 *.tsbuildinfo
 .pnpm-store/
 .turbo/
+.takos-computer-local/
