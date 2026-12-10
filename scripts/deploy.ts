@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 export const RELEASE_SURFACE = "takos-computer-source-release";
 
-const REPOSITORY = "tako0614/takos-computer";
+const REPOSITORY = "takos-inc/takos-computer";
 const OWNER_GATE = "bun run check";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 

@@ -75,7 +75,7 @@ function fakeDependencies(options: FakeOptions = {}) {
       }
       if (
         invocation ===
-        `gh api repos/tako0614/takos-computer/git/ref/tags/${TAG}`
+        `gh api repos/takos-inc/takos-computer/git/ref/tags/${TAG}`
       ) {
         if (pushed || options.githubTag) {
           return ok(
@@ -92,7 +92,7 @@ function fakeDependencies(options: FakeOptions = {}) {
       }
       if (
         invocation ===
-        `gh release view ${TAG} --repo tako0614/takos-computer`
+        `gh release view ${TAG} --repo takos-inc/takos-computer`
       ) {
         return options.githubRelease
           ? ok(`Takos Computer ${TAG}`)

@@ -2148,3 +2148,67 @@ test("session create body admission refuses malformed objects and UTF-8 before b
       .toEqual({ status: 400, selected: [], reserves: 0, writes: 0 });
   }
 });
+
+test("OAuth state cookie cannot be replayed as a GUI session cookie", async () => {
+  const { env } = createEnv({ appAuthRequired: true });
+  await withFetch(async () =>
+    Response.json({
+      issuer: OIDC_ISSUER_URL,
+      authorization_endpoint: `${OIDC_ISSUER_URL}/oauth/authorize`,
+      token_endpoint: `${OIDC_ISSUER_URL}/oauth/token`,
+      userinfo_endpoint: `${OIDC_ISSUER_URL}/oauth/userinfo`,
+      jwks_uri: `${OIDC_ISSUER_URL}/oauth/jwks`,
+    }), async () => {
+    const login = await fetchWorker(env, "/gui/api/auth/login");
+    expect(login.status).toBe(302);
+    const setCookie = login.headers.get("set-cookie") ?? "";
+    const stateToken = setCookie
+      .split(";")[0]
+      .replace("takos_computer_oauth_state=", "");
+    expect(stateToken.length).toBeGreaterThan(0);
+
+    const replayedAsSession = `takos_computer_session=${stateToken}`;
+    const me = await fetchWorker(env, "/gui/api/auth/me", {
+      headers: { Cookie: replayedAsSession },
+    });
+    expect(me.status).toBe(401);
+
+    const sessions = await fetchWorker(env, "/gui/api/sessions", {
+      headers: { Cookie: replayedAsSession },
+    });
+    expect(sessions.status).toBe(401);
+
+    const gui = await fetchWorker(env, "/gui", {
+      headers: { Cookie: replayedAsSession },
+    });
+    expect(gui.status).toBe(302);
+    expect(gui.headers.get("location")).toStartWith("/gui/api/auth/login");
+  });
+});
+
+test("GUI auth safeReturnTo rejects backslash and prefix-confusion paths and GUI sets security headers", async () => {
+  const { env } = createEnv({ appAuthRequired: true });
+  const cookie = await mintGuiSessionCookie(env, { sub: "user-1", appRole: "member" });
+  const gui = await fetchWorker(env, "/gui", { headers: { Cookie: cookie } });
+  expect(gui.status).toBe(200);
+  expect(gui.headers.get("x-content-type-options")).toBe("nosniff");
+  expect(gui.headers.get("x-frame-options")).toBe("DENY");
+  expect(gui.headers.get("referrer-policy")).toBe("no-referrer");
+
+  const launchEnv = {
+    ...env,
+    ACCOUNTS_BASE_URL: OIDC_ISSUER_URL,
+    INSTALL_LAUNCH_INSTALLATION_ID: "inst-1",
+    INSTALL_LAUNCH_CONSUME_PATH: "/gui/api/auth/launch",
+  };
+  await withFetch(async () => new Response(null, { status: 401 }), async () => {
+    for (const unsafe of ["/gui\\evil.example", "/gui-evil", "//evil.example/gui"]) {
+      const res = await fetchWorker(
+        launchEnv,
+        `/gui/api/auth/launch?launch_token=expired&return_to=${encodeURIComponent(unsafe)}`,
+      );
+      expect(res.status).toBe(302);
+      expect(res.headers.get("location")).toBe("/gui/api/auth/login?return_to=%2Fgui");
+    }
+  });
+});

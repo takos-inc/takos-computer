@@ -119,6 +119,7 @@ export function numberClaim(value: unknown): number | undefined {
 // cannot spam the issuer with one outbound discovery fetch per request.
 const DISCOVERY_TTL_MS = 5 * 60 * 1000;
 const JWKS_TTL_MS = 5 * 60 * 1000;
+const OIDC_FETCH_TIMEOUT_MS = 10_000;
 const discoveryCache = new Map<
   string,
   { doc: OidcDiscoveryDocument; expiresAt: number }
@@ -136,7 +137,11 @@ async function discoverOidc(
   if (cached && cached.expiresAt > Date.now()) return cached.doc;
   const response = await fetch(
     `${config.issuer}/.well-known/openid-configuration`,
-    { headers: { Accept: "application/json" } },
+    {
+      headers: { Accept: "application/json" },
+      redirect: "manual",
+      signal: AbortSignal.timeout(OIDC_FETCH_TIMEOUT_MS),
+    },
   ).catch(() => null);
   if (!response || !response.ok) return {};
   const body = await response.json().catch(() => null) as
@@ -165,7 +170,11 @@ async function fetchJwks(
   if (!forceRefresh && cached && cached.expiresAt > Date.now()) {
     return cached.jwks;
   }
-  const response = await fetch(uri, { headers: { Accept: "application/json" } });
+  const response = await fetch(uri, {
+    headers: { Accept: "application/json" },
+    redirect: "manual",
+    signal: AbortSignal.timeout(OIDC_FETCH_TIMEOUT_MS),
+  });
   if (!response.ok) {
     throw new Error(`OIDC JWKS fetch failed: ${response.status}`);
   }

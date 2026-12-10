@@ -12,7 +12,7 @@
       "title": "Cloudflare",
       "description": "Deploy the Cloudflare Worker and Container OpenTofu module.",
       "source": {
-        "url": "https://github.com/tako0614/takos-computer.git",
+        "url": "https://github.com/takos-inc/takos-computer.git",
         "path": "."
       }
     }

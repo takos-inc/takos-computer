@@ -30,6 +30,7 @@ const STATE_MAX_AGE_SECONDS = 10 * 60;
 const DEFAULT_AUTH_PATH = "/gui/api/auth";
 const DEFAULT_CALLBACK_PATH = `${DEFAULT_AUTH_PATH}/callback`;
 const DEFAULT_LAUNCH_PATH = `${DEFAULT_AUTH_PATH}/launch`;
+const OAUTH_FETCH_TIMEOUT_MS = 10_000;
 
 type AppRuntimeEnv = SandboxHostEnv;
 
@@ -159,8 +160,8 @@ async function seal(value: unknown, secret: string): Promise<string> {
 }
 
 async function unseal<T>(token: string, secret: string): Promise<T | null> {
-  const [payload, signature] = token.split(".");
-  if (!payload || !signature) return null;
+  const [payload, signature, extra] = token.split(".");
+  if (!payload || !signature || extra !== undefined) return null;
   if (!constantTimeEqual(await sign(payload, secret), signature)) return null;
   return parseBase64UrlJson<T>(payload);
 }
@@ -209,12 +210,36 @@ function clearCookie(request: Request, name: string, path: string): string {
   return `${name}=; Path=${path}; HttpOnly; SameSite=Lax; Max-Age=0${secure}`;
 }
 
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
 function safeReturnTo(value: string | null): string {
   if (!value || !value.startsWith("/") || value.startsWith("//")) {
     return "/gui";
   }
+  if (value.includes("\\") || hasControlChar(value)) {
+    return "/gui";
+  }
   if (value === "/") return "/gui";
-  return value.startsWith("/gui") ? value : "/gui";
+  try {
+    const base = "https://takos-computer.invalid";
+    const resolved = new URL(value, base);
+    if (resolved.origin !== base) return "/gui";
+    if (
+      resolved.pathname !== "/gui" &&
+      !resolved.pathname.startsWith("/gui/")
+    ) {
+      return "/gui";
+    }
+    return `${resolved.pathname}${resolved.search}${resolved.hash}`;
+  } catch {
+    return "/gui";
+  }
 }
 
 function callbackUrl(request: Request, env: AppRuntimeEnv): string {
@@ -241,6 +266,8 @@ async function exchangeCode(
       redirectUri: callbackUrl(request, env),
       codeVerifier,
     }),
+    redirect: "manual",
+    signal: AbortSignal.timeout(OAUTH_FETCH_TIMEOUT_MS),
   });
   if (!response.ok) {
     throw new Error(`OAuth token exchange failed: ${response.status}`);
@@ -280,6 +307,8 @@ async function fetchUserInfo(
   const endpoints = await oidcEndpoints(config);
   const response = await fetch(endpoints.userinfoEndpoint, {
     headers: { Authorization: `Bearer ${accessToken}` },
+    redirect: "manual",
+    signal: AbortSignal.timeout(OAUTH_FETCH_TIMEOUT_MS),
   });
   if (!response.ok) {
     throw new Error(`OAuth userinfo failed: ${response.status}`);
@@ -321,7 +350,20 @@ export async function readGuiSession(
   const raw = parseCookie(request.headers.get("Cookie"), SESSION_COOKIE);
   if (!raw) return null;
   const session = await unseal<GuiSession>(raw, config.sessionSecret);
-  if (!session || session.exp <= Math.floor(Date.now() / 1000)) return null;
+  if (
+    !session ||
+    typeof session !== "object" ||
+    Array.isArray(session) ||
+    typeof session.sub !== "string" ||
+    session.sub.trim() === "" ||
+    typeof session.exp !== "number" ||
+    !Number.isFinite(session.exp) ||
+    session.exp <= Math.floor(Date.now() / 1000) ||
+    "codeVerifier" in session ||
+    "nonce" in session
+  ) {
+    return null;
+  }
   // Recheck the binding for every request, including sessions minted before a
   // runtime configuration change. Claim-absent legacy sessions stay valid.
   try {
@@ -431,6 +473,8 @@ async function consumeLaunchToken(
       token,
       redirect_uri: launchRedirectUri(request, env),
     }),
+    redirect: "manual",
+    signal: AbortSignal.timeout(OAUTH_FETCH_TIMEOUT_MS),
   });
   if (!response.ok) {
     throw new Error(`Launch token consume failed: ${response.status}`);
@@ -525,10 +569,29 @@ export function registerGuiAuthRoutes(
       ? await unseal<OAuthState>(stateCookie, config.sessionSecret!)
       : null;
     if (
-      !code || !returnedState || !state || state.state !== returnedState ||
+      !code ||
+      !returnedState ||
+      !state ||
+      typeof state !== "object" ||
+      Array.isArray(state) ||
+      typeof state.state !== "string" ||
+      typeof state.nonce !== "string" ||
+      typeof state.codeVerifier !== "string" ||
+      typeof state.exp !== "number" ||
+      !Number.isFinite(state.exp) ||
+      "sub" in state ||
+      !constantTimeEqual(state.state, returnedState) ||
       state.exp <= Math.floor(Date.now() / 1000)
     ) {
-      return Response.json({ error: "Invalid OAuth state" }, { status: 400 });
+      return Response.json(
+        { error: "Invalid OAuth state" },
+        {
+          status: 400,
+          headers: {
+            "Set-Cookie": clearCookie(c.req.raw, STATE_COOKIE, DEFAULT_AUTH_PATH),
+          },
+        },
+      );
     }
 
     try {
@@ -552,7 +615,9 @@ export function registerGuiAuthRoutes(
       );
       const headers = new Headers({
         "Cache-Control": "no-store",
-        "Location": state.returnTo,
+        "Location": safeReturnTo(
+          typeof state.returnTo === "string" ? state.returnTo : null,
+        ),
       });
       headers.append(
         "Set-Cookie",

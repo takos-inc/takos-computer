@@ -235,6 +235,9 @@ async function serveGuiApp(c: AppContext): Promise<Response> {
     headers: {
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+      "X-Frame-Options": "DENY",
+      "Referrer-Policy": "no-referrer",
     },
   });
 }
@@ -244,6 +247,7 @@ function serveComputerIcon(): Response {
     headers: {
       "Content-Type": "image/svg+xml",
       "Cache-Control": "public, max-age=31536000, immutable",
+      "X-Content-Type-Options": "nosniff",
     },
   });
 }
@@ -258,6 +262,7 @@ app.get("/gui/manifest.webmanifest", () =>
     headers: {
       "Content-Type": "application/manifest+json; charset=utf-8",
       "Cache-Control": "no-cache",
+      "X-Content-Type-Options": "nosniff",
     },
   }));
 for (const [path, base64] of Object.entries(webAppIcons)) {
@@ -267,6 +272,7 @@ for (const [path, base64] of Object.entries(webAppIcons)) {
       headers: {
         "Content-Type": "image/png",
         "Cache-Control": "public, max-age=86400",
+        "X-Content-Type-Options": "nosniff",
       },
     }));
 }
@@ -467,14 +473,18 @@ async function getSession(c: AppContext): Promise<Response> {
   const sessionId = sessionIdParam(c);
   if (sessionId instanceof Response) return sessionId;
   const stub = getDOStub(c.env, sessionId);
-  const auth = await authorizeSessionAccess(c, sessionId, stub);
-  if (auth) return auth;
+  try {
+    const auth = await authorizeSessionAccess(c, sessionId, stub);
+    if (auth) return auth;
 
-  const state = await stub.getSessionState();
-  if (!state || state.status === "stopped") {
-    return c.json({ error: "Session not found" }, 404);
+    const state = await stub.getSessionState();
+    if (!state || state.status === "stopped") {
+      return c.json({ error: "Session not found" }, 404);
+    }
+    return c.json(state);
+  } catch (err) {
+    return errorResponse(c, err);
   }
-  return c.json(state);
 }
 
 async function destroySession(c: AppContext): Promise<Response> {

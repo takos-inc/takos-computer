@@ -389,7 +389,7 @@ repository root は実行可能な plain OpenTofu module で、通常の generat
 
 ```hcl
 module "computer" {
-  source = "git::https://github.com/tako0614/takos-computer.git?ref=<reviewed-stable-tag>"
+  source = "git::https://github.com/takos-inc/takos-computer.git?ref=<reviewed-stable-tag>"
 
   enable_cloudflare_resources   = true
   cloudflare_account_id         = var.cloudflare_account_id
