@@ -1,5 +1,5 @@
 {
-  "apiVersion": "takosumi.com/v2.5",
+  "apiVersion": "takosumi.com/v2.6",
   "kind": "Repository",
   "install": {
     "modules": {
@@ -165,6 +165,237 @@
                 "issuerUrl": "takosumi_accounts_issuer_url",
                 "clientId": "oidc_client_id",
                 "redirectUri": "oidc_redirect_uri"
+              }
+            }
+          }
+        ],
+        "interfaces": [
+          {
+            "key": "launcher",
+            "name": "takos-computer.launcher",
+            "spec": {
+              "type": "interface.ui.surface",
+              "version": "1",
+              "document": {
+                "launcher": true,
+                "display": {
+                  "title": "Takos Computer"
+                }
+              },
+              "inputs": {
+                "url": {
+                  "source": "output",
+                  "outputName": "launch_url",
+                  "outputType": "url"
+                }
+              },
+              "access": {
+                "visibility": "workspace"
+              }
+            },
+            "bindingRequests": [
+              {
+                "key": "installer",
+                "subject": {
+                  "source": "installing_principal"
+                },
+                "permissions": [
+                  "ui.open"
+                ],
+                "delivery": {
+                  "type": "none"
+                }
+              }
+            ]
+          },
+          {
+            "key": "mcp",
+            "name": "takos-computer.mcp",
+            "spec": {
+              "type": "mcp.server",
+              "version": "2025-11-25",
+              "document": {
+                "transport": "streamable-http",
+                "display": {
+                  "title": "Takos Computer"
+                }
+              },
+              "inputs": {
+                "endpoint": {
+                  "source": "output",
+                  "outputName": "mcp_url",
+                  "outputType": "url"
+                }
+              },
+              "access": {
+                "visibility": "workspace",
+                "resourceUriInput": "endpoint"
+              }
+            },
+            "bindingRequests": [
+              {
+                "key": "installer",
+                "subject": {
+                  "source": "installing_principal"
+                },
+                "permissions": [
+                  "mcp.invoke"
+                ],
+                "delivery": {
+                  "type": "oauth2"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "deploy/takoform-edge-v1": {
+        "inputs": [
+          {
+            "name": "project_name",
+            "source": {
+              "kind": "capsule_name"
+            },
+            "role": "service_name",
+            "type": "string",
+            "format": "subdomain",
+            "label": {
+              "ja": "サービス名",
+              "en": "Service name"
+            },
+            "helper": {
+              "ja": "ワークスペース内で使う Takos Computer の名前です。",
+              "en": "The name of this Takos Computer service in your workspace."
+            },
+            "advanced": true
+          },
+          {
+            "name": "container_image",
+            "source": {
+              "kind": "user"
+            },
+            "type": "string",
+            "required": true,
+            "label": {
+              "ja": "コンテナイメージ（digest固定）",
+              "en": "Container image (digest-pinned)"
+            },
+            "helper": {
+              "ja": "sha256 digestで固定したOCIイメージ参照を指定します。",
+              "en": "Digest-pinned OCI image reference (<registry>/<repo>[:tag]@sha256:<64-hex>)."
+            }
+          },
+          {
+            "name": "takosumi_capsule_id",
+            "source": {
+              "kind": "capsule_id"
+            },
+            "type": "string",
+            "label": {
+              "ja": "アプリID",
+              "en": "App ID"
+            }
+          },
+          {
+            "name": "takosumi_workspace_id",
+            "source": {
+              "kind": "workspace_id"
+            },
+            "type": "string",
+            "label": {
+              "ja": "互換Workspace ID",
+              "en": "Compatibility Workspace ID"
+            }
+          },
+          {
+            "name": "takosumi_accounts_issuer_url",
+            "source": {
+              "kind": "module_default"
+            },
+            "type": "string",
+            "format": "url",
+            "label": {
+              "ja": "Takosumi Accounts発行者",
+              "en": "Takosumi Accounts issuer"
+            },
+            "advanced": true
+          },
+          {
+            "name": "oidc_client_id",
+            "source": {
+              "kind": "module_default"
+            },
+            "type": "string",
+            "label": {
+              "ja": "OIDCクライアント",
+              "en": "OIDC client"
+            },
+            "advanced": true
+          },
+          {
+            "name": "takosumi_accounts_owner_sub",
+            "source": {
+              "kind": "module_default"
+            },
+            "type": "string",
+            "label": {
+              "ja": "オーナーアカウントID",
+              "en": "Owner account subject"
+            },
+            "advanced": true
+          },
+          {
+            "name": "min_instances",
+            "source": {
+              "kind": "module_default"
+            },
+            "type": "number",
+            "label": {
+              "ja": "最小インスタンス数（0でscale-to-zero）",
+              "en": "Minimum instances (0 for scale-to-zero)"
+            },
+            "advanced": true
+          },
+          {
+            "name": "max_instances",
+            "source": {
+              "kind": "module_default"
+            },
+            "type": "number",
+            "label": {
+              "ja": "最大インスタンス数",
+              "en": "Maximum instances"
+            },
+            "advanced": true
+          },
+          {
+            "name": "max_sandbox_sessions_per_principal",
+            "source": {
+              "kind": "module_default"
+            },
+            "type": "number",
+            "label": {
+              "ja": "ユーザーごとの最大セッション数",
+              "en": "Maximum sessions per principal"
+            },
+            "advanced": true
+          }
+        ],
+        "requires": [
+          {
+            "kind": "identity.oidc",
+            "callbackPath": "/gui/api/auth/callback",
+            "scopes": [
+              "openid",
+              "profile",
+              "email"
+            ],
+            "originOutput": "public_url",
+            "deliver": {
+              "variables": {
+                "issuerUrl": "takosumi_accounts_issuer_url",
+                "clientId": "oidc_client_id",
+                "ownerSubject": "takosumi_accounts_owner_sub"
               }
             }
           }

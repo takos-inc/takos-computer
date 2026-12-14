@@ -15,6 +15,15 @@
         "url": "https://github.com/takos-inc/takos-computer.git",
         "path": "."
       }
+    },
+    {
+      "id": "takoform-edge-v1",
+      "title": "Takoform Edge v1 (ContainerService)",
+      "description": "Deploy as a scale-to-zero ContainerService/1.0.0 resource on a compatible Takoform Edge host.",
+      "source": {
+        "url": "https://github.com/takos-inc/takos-computer.git",
+        "path": "deploy/takoform-edge-v1"
+      }
     }
   ]
 }

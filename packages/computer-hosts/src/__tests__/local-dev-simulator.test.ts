@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
 
 import {
+  hasPublishedMcpInterfaceOAuth,
+  resolvePublishedMcpAudience,
+} from "../sandbox-host-auth.ts";
+import {
   assertValidBindTokens,
   createLocalDevSandboxHost,
   formatStartupBanner,
@@ -94,9 +98,73 @@ test("non-loopback bind fails closed on missing, default, short, duplicate, or t
     SANDBOX_HOST_AUTH_TOKEN: hostToken,
     PUBLISHED_MCP_AUTH_TOKEN: publishedToken,
     MCP_AUTH_TOKEN: mcpToken,
+    BASE_URL: "https://computer.example.com",
+    MCP_URL: "https://computer.example.com/mcp",
+    OIDC_ISSUER_URL: "https://accounts.example.com",
+    OIDC_CLIENT_ID: "client-comp-01",
+    OIDC_REDIRECT_URI: "https://computer.example.com/gui/api/auth/callback",
+    APP_SESSION_SECRET: "s".repeat(32),
+    APP_CAPSULE_ID: "cap-comp-01",
+    APP_AUTH_REQUIRED: "1",
+    MAX_SANDBOX_SESSIONS_PER_PRINCIPAL: "5",
   });
   expect(valid.hostname).toBe("0.0.0.0");
   expect(valid.hasExplicitTokens).toBe(true);
+  expect(valid.baseUrl).toBe("https://computer.example.com");
+  expect(valid.mcpUrl).toBe("https://computer.example.com/mcp");
+  expect(valid.oidcIssuerUrl).toBe("https://accounts.example.com");
+  expect(valid.oidcClientId).toBe("client-comp-01");
+  expect(valid.appCapsuleId).toBe("cap-comp-01");
+  expect(valid.appAuthRequired).toBe("1");
+  expect(valid.maxSandboxSessionsPerPrincipal).toBe("5");
+  const wired = createLocalDevSandboxHost({
+    hostAuthToken: valid.hostAuthToken,
+    publishedMcpAuthToken: valid.publishedMcpAuthToken,
+    mcpAuthToken: valid.mcpAuthToken,
+    baseUrl: valid.baseUrl,
+    mcpUrl: valid.mcpUrl,
+    oidcIssuerUrl: valid.oidcIssuerUrl,
+    oidcClientId: valid.oidcClientId,
+    oidcRedirectUri: valid.oidcRedirectUri,
+    appSessionSecret: valid.appSessionSecret,
+    appCapsuleId: valid.appCapsuleId,
+    appAuthRequired: valid.appAuthRequired,
+    maxSandboxSessionsPerPrincipal: valid.maxSandboxSessionsPerPrincipal,
+  });
+  expect(wired.env.BASE_URL).toBe("https://computer.example.com");
+  expect(wired.env.OIDC_ISSUER_URL).toBe("https://accounts.example.com");
+  expect(wired.env.APP_CAPSULE_ID).toBe("cap-comp-01");
+  expect(wired.env.MAX_SANDBOX_SESSIONS_PER_PRINCIPAL).toBe("5");
+  expect(
+    resolvePublishedMcpAudience(
+      {
+        ...wired.env,
+        MCP_URL: undefined,
+        BASE_URL: undefined,
+      },
+      "https://takos-computer.takoserver.app/mcp",
+    ),
+  ).toBe("https://takos-computer.takoserver.app/mcp");
+  expect(
+    resolvePublishedMcpAudience(
+      {
+        ...wired.env,
+        MCP_URL: undefined,
+        BASE_URL: undefined,
+      },
+      "http://insecure.example/mcp",
+    ),
+  ).toBeUndefined();
+  expect(
+    hasPublishedMcpInterfaceOAuth(
+      {
+        ...wired.env,
+        MCP_URL: undefined,
+        BASE_URL: undefined,
+      },
+      "https://takos-computer.takoserver.app/mcp",
+    ),
+  ).toBe(true);
   expect(() =>
     assertValidBindTokens({
       hostname: "0.0.0.0",

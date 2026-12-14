@@ -104,9 +104,9 @@ See [`deploy/cloudflare/README.md`](deploy/cloudflare/README.md) for custom doma
 
 The repository root `main.tf` provisions `SESSION_INDEX` KV and invokes pinned Wrangler `4.112.0` (`bun run deploy:opentofu` / `bun run destroy:opentofu`) in one `tofu apply` / `tofu destroy` lifecycle. Supply a digest-pinned `container_image` when Docker is unavailable on the runner.
 
-### 4. Takoform Edge v1 / Takosumi
+### 4. Takoform Edge v1 (`ContainerService/1.0.0`) / Takosumi
 
-Deploy on any Takoform Edge Forms `1.0.0` host (including Takoserver) via [`deploy/takoform-edge-v1/`](deploy/takoform-edge-v1/README.md):
+Deploy as a standalone scale-to-zero (`min_instances = 0`) OCI HTTP service on any Takoform Edge Forms `ContainerService/1.0.0` host using `registry.opentofu.org/takos-inc/edge` (`>= 1.1.0, < 2.0.0`) via [`deploy/takoform-edge-v1/`](deploy/takoform-edge-v1/README.md):
 
 ```sh
 export TAKOFORM_ENDPOINT="https://api.takoserver.com"
@@ -115,15 +115,13 @@ export TAKOFORM_ALLOWANCE_ID="<allowance-id>"
 
 tofu -chdir=deploy/takoform-edge-v1 init
 tofu -chdir=deploy/takoform-edge-v1 apply \
-  -var worker_manifest_url="https://artifacts.example.com/takos-computer/worker-manifest.json" \
-  -var worker_manifest_sha256="<64-hex-sha256>" \
-  -var container_image="ghcr.io/takos-inc/takos-sandbox:2.1.4@sha256:<64-hex-digest>" \
+  -var container_image="ghcr.io/takos-inc/takos-computer:2.2.0@sha256:<64-hex-digest>" \
   -var takosumi_capsule_id="<capsule-id>" \
   -var takosumi_accounts_issuer_url="https://accounts.example.com" \
   -var oidc_client_id="<oidc-client-id>"
 ```
 
-For Takosumi catalog integration, `.well-known/takosumi.json` and `install-options.json` declare the root module inputs, `/gui` launcher, and `/mcp` interface blueprint.
+For Takosumi catalog integration, `.well-known/takosumi.json`, `.well-known/tcs.json`, and `install-options.json` declare the root Cloudflare module and the `deploy/takoform-edge-v1` `ContainerService/1.0.0` module, including the `/gui` launcher and `/mcp` interface blueprint.
 
 ## MCP Tools
 
@@ -175,12 +173,12 @@ bun run check:dist  # Verify built bundle outputs
 bun run test:all    # All tests plus Docker build-context check
 ```
 
-Takosumi resolves stable SemVer installs from immutable annotated Git tags rather than GitHub Release assets. The current release identity derived from `package.json` is `v2.1.4` (`refs/tags/v2.1.4`).
+Takosumi resolves stable SemVer installs from immutable annotated Git tags rather than GitHub Release assets. The current release identity derived from `package.json` is `v2.2.0` (`refs/tags/v2.2.0`).
 
 ```sh
 bun run deploy -- --contract                                # Inspect deploy contract (read-only)
 bun run deploy -- takos-computer-source-release             # Dry-run verification on clean origin/main
-bun run deploy -- takos-computer-source-release --execute   # Create and verify annotated tag refs/tags/v2.1.4
+bun run deploy -- takos-computer-source-release --execute   # Create and verify annotated tag refs/tags/v2.2.0
 ```
 
 GitHub Actions never creates tags or releases. Existing tags are never overwritten or force-pushed; publish fixes under a higher SemVer version.

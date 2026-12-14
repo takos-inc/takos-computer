@@ -75,10 +75,43 @@ export function publishedMcpPrincipal(
   return publishedMcpPrincipals.get(c) ?? null;
 }
 
-export function hasPublishedMcpInterfaceOAuth(env: Env): boolean {
+export function resolvePublishedMcpAudience(
+  env: Env,
+  requestUrl?: string,
+): string | undefined {
+  const configured = env.MCP_URL?.trim();
+  if (configured) return configured;
+  const base = env.BASE_URL?.trim();
+  if (base) {
+    try {
+      const origin = new URL(base);
+      if (origin.protocol === "https:" && !origin.username && !origin.password) {
+        return new URL("/mcp", origin.origin).href;
+      }
+    } catch {
+      return undefined;
+    }
+    return undefined;
+  }
+  if (!requestUrl) return undefined;
+  try {
+    const req = new URL(requestUrl);
+    if (req.protocol === "https:" && !req.username && !req.password) {
+      return new URL("/mcp", req.origin).href;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+export function hasPublishedMcpInterfaceOAuth(
+  env: Env,
+  requestUrl?: string,
+): boolean {
   return hasValidInterfaceOAuthConfiguration({
     issuerUrl: env.OIDC_ISSUER_URL,
-    audience: env.MCP_URL,
+    audience: resolvePublishedMcpAudience(env, requestUrl),
     workspaceId: env.APP_WORKSPACE_ID,
     capsuleId: env.APP_CAPSULE_ID,
   });
@@ -303,7 +336,8 @@ export async function requirePublishedMcpAuth(
   if (!token) return authError(c, 401, "Unauthorized");
 
   if (token.startsWith("taksrv_")) {
-    if (!hasPublishedMcpInterfaceOAuth(c.env)) {
+    const expectedAudience = resolvePublishedMcpAudience(c.env, c.req.url);
+    if (!expectedAudience || !hasPublishedMcpInterfaceOAuth(c.env, c.req.url)) {
       return authError(c, 503, "Interface OAuth is not configured");
     }
     const authorization = await authorizeInterfaceOAuthBearer(
@@ -312,7 +346,7 @@ export async function requirePublishedMcpAuth(
       "mcp.invoke",
       {
         issuerUrl: c.env.OIDC_ISSUER_URL,
-        expectedAudience: c.env.MCP_URL!,
+        expectedAudience,
         expectedWorkspaceId: c.env.APP_WORKSPACE_ID,
         expectedCapsuleId: c.env.APP_CAPSULE_ID,
       },

@@ -1,5 +1,5 @@
 variable "project_name" {
-  description = "Unique resource-name prefix for this Takos Computer installation in the target Edge Space."
+  description = "Portable Takoform Resource name for this Takos Computer ContainerService in the target Edge Space."
   type        = string
   default     = "takos-computer"
   nullable    = false
@@ -10,8 +10,101 @@ variable "project_name" {
   }
 }
 
+variable "container_image" {
+  description = "Digest-pinned OCI image reference with explicit registry built from deploy/docker/Dockerfile (e.g. ghcr.io/takos-inc/takos-computer:2.2.0@sha256:<64-hex-digest>)."
+  type        = string
+  nullable    = false
+
+  validation {
+    condition = (
+      length(trimspace(var.container_image)) <= 512 &&
+      can(regex("^([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?)(:[0-9]{1,5})?/[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?@sha256:[0-9a-f]{64}$", trimspace(var.container_image)))
+    )
+    error_message = "container_image must be an immutable digest-pinned OCI image reference with an explicit registry (<registry>/<repository>[:tag]@sha256:<64-lowercase-hex>)."
+  }
+}
+
+variable "service_port" {
+  description = "Container HTTP listening port (1..65535). The ContainerService runtime supplies PORT automatically and the container binds 0.0.0.0."
+  type        = number
+  default     = 8788
+  nullable    = false
+
+  validation {
+    condition     = floor(var.service_port) == var.service_port && var.service_port >= 1 && var.service_port <= 65535
+    error_message = "service_port must be an integer from 1 through 65535."
+  }
+}
+
+variable "ingress" {
+  description = "ContainerService ingress mode: \"public\" exposes a Host-assigned HTTPS URL; \"private\" omits public ingress."
+  type        = string
+  default     = "public"
+  nullable    = false
+
+  validation {
+    condition     = contains(["public", "private"], var.ingress)
+    error_message = "ingress must be \"public\" or \"private\"."
+  }
+}
+
+variable "sandbox_outbound_internet" {
+  description = "Allow outbound public internet egress from the Linux sandbox ContainerService."
+  type        = bool
+  default     = true
+  nullable    = false
+}
+
+variable "min_instances" {
+  description = "Minimum warm instances (0..100). Defaults to 0 for scale-to-zero."
+  type        = number
+  default     = 0
+  nullable    = false
+
+  validation {
+    condition     = floor(var.min_instances) == var.min_instances && var.min_instances >= 0 && var.min_instances <= 100
+    error_message = "min_instances must be an integer from 0 through 100."
+  }
+}
+
+variable "max_instances" {
+  description = "Maximum concurrent instances (1..1000; must be >= min_instances). Defaults to 1 because standalone ContainerService sessions live in single-instance memory."
+  type        = number
+  default     = 1
+  nullable    = false
+
+  validation {
+    condition     = floor(var.max_instances) == var.max_instances && var.max_instances >= 1 && var.max_instances <= 1000
+    error_message = "max_instances must be an integer from 1 through 1000."
+  }
+}
+
+variable "concurrency" {
+  description = "Maximum concurrent requests per instance (1..1000)."
+  type        = number
+  default     = 8
+  nullable    = false
+
+  validation {
+    condition     = floor(var.concurrency) == var.concurrency && var.concurrency >= 1 && var.concurrency <= 1000
+    error_message = "concurrency must be an integer from 1 through 1000."
+  }
+}
+
+variable "request_timeout_seconds" {
+  description = "Maximum HTTP request duration in seconds (1..3600)."
+  type        = number
+  default     = 300
+  nullable    = false
+
+  validation {
+    condition     = floor(var.request_timeout_seconds) == var.request_timeout_seconds && var.request_timeout_seconds >= 1 && var.request_timeout_seconds <= 3600
+    error_message = "request_timeout_seconds must be an integer from 1 through 3600."
+  }
+}
+
 variable "public_url" {
-  description = "Optional canonical HTTPS origin (no trailing slash). Leave empty to derive origin from custom_domain or the assigned WorkerEndpoint."
+  description = "Optional canonical HTTPS origin (no trailing slash). Leave empty to use the Host-assigned ContainerService URL."
   type        = string
   default     = ""
   nullable    = false
@@ -20,70 +113,6 @@ variable "public_url" {
     condition     = var.public_url == "" || can(regex("^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$", var.public_url))
     error_message = "public_url must be empty or a lowercase https origin with no port, path, query, fragment, or trailing slash."
   }
-}
-
-variable "custom_domain" {
-  description = "Optional custom hostname attached to the Worker via edge_worker_custom_domain."
-  type        = string
-  default     = ""
-  nullable    = false
-
-  validation {
-    condition     = var.custom_domain == "" || can(regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$", var.custom_domain))
-    error_message = "custom_domain must be empty or a lowercase DNS hostname."
-  }
-}
-
-variable "worker_manifest_url" {
-  description = "Public HTTPS URL of the WorkerBundle/1.0.0 JSON manifest (direct HTTP 200, zero redirects, identity encoding)."
-  type        = string
-  nullable    = false
-
-  validation {
-    condition = (
-      length(var.worker_manifest_url) <= 8192 &&
-      can(regex("^https://[A-Za-z0-9][A-Za-z0-9.-]*\\.[A-Za-z0-9-]+(/[^?#[:space:]]*)?$", var.worker_manifest_url)) &&
-      !can(regex("^https://[0-9]+(\\.[0-9]+){3}(/|$)", var.worker_manifest_url)) &&
-      !can(regex("^https://[^/:?#]+\\.(localhost|local|internal|lan|home\\.arpa|test|invalid|example)(/|$)", lower(var.worker_manifest_url)))
-    )
-    error_message = "worker_manifest_url must be a public-DNS https URL with no port, credentials, query, or fragment."
-  }
-}
-
-variable "worker_manifest_sha256" {
-  description = "Lowercase 64-hex SHA-256 digest of the WorkerBundle/1.0.0 JSON manifest bytes."
-  type        = string
-  nullable    = false
-
-  validation {
-    condition     = can(regex("^[0-9a-f]{64}$", var.worker_manifest_sha256))
-    error_message = "worker_manifest_sha256 must be a 64-character lowercase hexadecimal SHA-256 digest."
-  }
-}
-
-variable "container_image" {
-  description = "Digest-pinned OCI image reference built from apps/sandbox/Dockerfile (e.g. ghcr.io/takos-inc/takos-sandbox:2.1.4@sha256:<digest>)."
-  type        = string
-  nullable    = false
-
-  validation {
-    condition     = can(regex("^[^[:space:]@]+@sha256:[a-f0-9]{64}$", trimspace(var.container_image)))
-    error_message = "container_image must be an immutable OCI image reference pinned by sha256 digest."
-  }
-}
-
-variable "container_revision" {
-  description = "Workload revision label bumped when rolling out a new sandbox container configuration."
-  type        = string
-  default     = "rev-1"
-  nullable    = false
-}
-
-variable "sandbox_outbound_internet" {
-  description = "Allow outbound internet egress from the Linux sandbox Container."
-  type        = bool
-  default     = true
-  nullable    = false
 }
 
 variable "max_sandbox_sessions_per_principal" {
@@ -145,6 +174,13 @@ variable "oidc_client_id" {
   nullable    = false
 }
 
+variable "takosumi_accounts_owner_sub" {
+  description = "Optional pairwise owner subject metadata from Takosumi Accounts OIDC registration."
+  type        = string
+  default     = ""
+  nullable    = false
+}
+
 variable "oidc_client_secret" {
   description = "Optional confidential OIDC client secret. Public PKCE clients leave this empty. Delivered write-only."
   type        = string
@@ -192,7 +228,7 @@ variable "sandbox_host_auth_token" {
 }
 
 variable "container_mcp_auth_token" {
-  description = "Optional Worker-to-Container MCP bearer token (>= 32 chars). Generated once when empty. Delivered write-only to both Worker and Container."
+  description = "Optional internal sandbox MCP bearer token (>= 32 chars). Generated once when empty. Delivered write-only."
   type        = string
   default     = ""
   sensitive   = true
@@ -205,7 +241,7 @@ variable "container_mcp_auth_token" {
 }
 
 variable "published_mcp_auth_token" {
-  description = "Optional direct/self-host bearer token (>= 32 chars, must not start with taksrv_) protecting /mcp. Delivered write-only."
+  description = "Optional direct/self-host bearer token (>= 32 chars, must not start with taksrv_) protecting /mcp. Generated once when empty. Delivered write-only."
   type        = string
   default     = ""
   sensitive   = true
@@ -241,7 +277,7 @@ variable "takos_token" {
 }
 
 variable "private_inputs_version" {
-  description = "Opaque rotation marker bound to private_inputs_wo_version. Bump whenever rotating any write-only secret."
+  description = "Opaque rotation marker bound to private_inputs_wo_version. Bump whenever rotating any write-only secret in place."
   type        = string
   default     = "1"
   nullable    = false

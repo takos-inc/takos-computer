@@ -1,62 +1,17 @@
 mock_provider "edge" {
-  mock_resource "edge_module_worker" {
+  mock_resource "edge_container_service" {
     defaults = {
-      id = "uid-worker-computer"
-    }
-  }
-  mock_resource "edge_kv_namespace" {
-    defaults = {
-      id = "uid-kv-sessions"
-    }
-  }
-  mock_resource "edge_actor_namespace" {
-    defaults = {
-      id = "uid-actor-computer"
-    }
-  }
-  mock_resource "edge_container" {
-    defaults = {
-      id = "uid-container-sandbox"
-    }
-  }
-  mock_resource "edge_worker_bundle" {
-    defaults = {
-      id = "uid-bundle-computer"
-    }
-  }
-  mock_resource "edge_worker_version" {
-    defaults = {
-      id = "uid-version-computer"
-    }
-  }
-  mock_resource "edge_worker_deployment" {
-    defaults = {
-      id = "uid-deployment-computer"
-    }
-  }
-  mock_resource "edge_worker_endpoint" {
-    defaults = {
-      id       = "uid-endpoint-computer"
-      hostname = "takos-computer.takoserver.app"
-      url      = "https://takos-computer.takoserver.app"
-    }
-  }
-  mock_resource "edge_worker_custom_domain" {
-    defaults = {
-      id       = "uid-domain-computer"
-      hostname = "computer.acme.org"
-      url      = "https://computer.acme.org"
+      id  = "uid-cs-computer"
+      url = "https://takos-computer.takoserver.app"
     }
   }
 }
 
 variables {
-  worker_manifest_url    = "https://artifacts.acme.org/takos-computer/worker-manifest.json"
-  worker_manifest_sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-  container_image        = "ghcr.io/takos-inc/takos-sandbox:2.1.4@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  container_image = "ghcr.io/takos-inc/takos-computer:2.2.0@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 }
 
-run "interface_oauth_and_oidc_plan" {
+run "default_scale_to_zero_public_plan" {
   command = plan
 
   variables {
@@ -64,53 +19,108 @@ run "interface_oauth_and_oidc_plan" {
     takosumi_capsule_id          = "cap-comp-01"
     takosumi_accounts_issuer_url = "https://accounts.acme.org"
     oidc_client_id               = "client-comp-01"
+    takosumi_accounts_owner_sub  = "tsub_owner_01"
   }
 
   assert {
-    condition     = edge_kv_namespace.session_index.name == "acme-computer-sessions"
-    error_message = "Expected SESSION_INDEX KV namespace."
+    condition     = edge_container_service.computer.name == "acme-computer"
+    error_message = "Expected edge_container_service name to match project_name."
   }
 
   assert {
-    condition     = edge_actor_namespace.sandbox_container.spec.class_name == "SandboxSessionContainer" && edge_actor_namespace.sandbox_quota.spec.class_name == "SessionQuotaCoordinator"
-    error_message = "Expected SandboxSessionContainer and SessionQuotaCoordinator actor namespaces."
+    condition     = edge_container_service.computer.spec.port == 8788 && edge_container_service.computer.spec.health_path == "/healthz"
+    error_message = "Expected ContainerService on port 8788 with /healthz health probe."
   }
 
   assert {
-    condition     = edge_container.sandbox.spec.http_port == 8080 && edge_container.sandbox.spec.health_path == "/healthz"
-    error_message = "Expected sandbox container on port 8080 with /healthz."
+    condition     = edge_container_service.computer.spec.ingress == "public" && edge_container_service.computer.spec.outbound_internet == true
+    error_message = "Expected public ingress and outbound internet by default."
   }
 
   assert {
-    condition     = contains(edge_worker_version.worker.spec.required_sensitive_vars, "SANDBOX_HOST_AUTH_TOKEN") && contains(edge_worker_version.worker.spec.required_sensitive_vars, "MCP_AUTH_TOKEN") && contains(edge_worker_version.worker.spec.required_sensitive_vars, "APP_SESSION_SECRET")
-    error_message = "Expected host, container MCP, and session secrets in required_sensitive_vars."
+    condition     = edge_container_service.computer.spec.scale.min_instances == 0 && edge_container_service.computer.spec.scale.max_instances == 1 && edge_container_service.computer.spec.scale.concurrency == 8 && edge_container_service.computer.spec.scale.request_timeout_seconds == 300
+    error_message = "Expected scale-to-zero single-instance defaults (min_instances = 0, max_instances = 1, concurrency = 8, request_timeout_seconds = 300)."
+  }
+
+  assert {
+    condition     = !contains(keys(edge_container_service.computer.spec.environment), "PORT")
+    error_message = "ContainerService spec.environment must never declare reserved PORT."
+  }
+
+  assert {
+    condition     = edge_container_service.computer.spec.environment["HOST"] == "0.0.0.0" && edge_container_service.computer.spec.environment["APP_AUTH_REQUIRED"] == "1" && edge_container_service.computer.spec.environment["OIDC_OWNER_SUB"] == "tsub_owner_01"
+    error_message = "Expected HOST=0.0.0.0, APP_AUTH_REQUIRED=1, and OIDC_OWNER_SUB when OIDC is enabled."
+  }
+
+  assert {
+    condition     = contains(edge_container_service.computer.spec.required_sensitive_vars, "SANDBOX_HOST_AUTH_TOKEN") && contains(edge_container_service.computer.spec.required_sensitive_vars, "MCP_AUTH_TOKEN") && contains(edge_container_service.computer.spec.required_sensitive_vars, "PUBLISHED_MCP_AUTH_TOKEN") && contains(edge_container_service.computer.spec.required_sensitive_vars, "APP_SESSION_SECRET")
+    error_message = "Expected host, internal MCP, published MCP, and session secrets in required_sensitive_vars."
+  }
+
+  assert {
+    condition     = output.public_url == "https://takos-computer.takoserver.app" && output.launch_url == "https://takos-computer.takoserver.app/gui" && output.mcp_url == "https://takos-computer.takoserver.app/mcp"
+    error_message = "Expected public_url, launch_url, and mcp_url derived from Host-assigned ContainerService URL."
   }
 }
 
-run "direct_bearer_and_custom_domain" {
+run "direct_bearer_with_explicit_public_url_and_custom_scale" {
   command = plan
 
   variables {
     project_name             = "acme-computer"
-    custom_domain            = "computer.acme.org"
+    public_url               = "https://computer.acme.org"
     published_mcp_auth_token = "0123456789abcdef0123456789abcdef"
+    min_instances            = 1
+    max_instances            = 4
+    concurrency              = 16
+    request_timeout_seconds  = 600
   }
 
   assert {
-    condition     = length(edge_worker_custom_domain.worker) == 1
-    error_message = "Expected custom domain resource."
+    condition     = edge_container_service.computer.spec.scale.min_instances == 1 && edge_container_service.computer.spec.scale.max_instances == 4 && edge_container_service.computer.spec.scale.concurrency == 16 && edge_container_service.computer.spec.scale.request_timeout_seconds == 600
+    error_message = "Expected custom scale settings to flow into ContainerService spec.scale."
   }
 
   assert {
-    condition     = output.launch_url == "https://computer.acme.org/gui" && output.mcp_url == "https://computer.acme.org/mcp"
-    error_message = "Expected custom domain derived launch_url and mcp_url."
+    condition     = output.public_url == "https://computer.acme.org" && output.launch_url == "https://computer.acme.org/gui" && output.mcp_url == "https://computer.acme.org/mcp"
+    error_message = "Expected explicit public_url to derive launch_url and mcp_url."
   }
 }
 
-run "rejects_missing_mcp_auth" {
+run "private_ingress_service" {
   command = plan
 
-  expect_failures = [edge_worker_version.worker]
+  variables {
+    project_name              = "acme-computer"
+    ingress                   = "private"
+    sandbox_outbound_internet = false
+  }
+
+  assert {
+    condition     = edge_container_service.computer.spec.ingress == "private" && edge_container_service.computer.spec.outbound_internet == false
+    error_message = "Expected private ingress and disabled outbound internet."
+  }
+}
+
+run "rejects_unpinned_container_image" {
+  command = plan
+
+  variables {
+    container_image = "ghcr.io/takos-inc/takos-computer:latest"
+  }
+
+  expect_failures = [var.container_image]
+}
+
+run "rejects_scale_max_below_min" {
+  command = plan
+
+  variables {
+    min_instances = 5
+    max_instances = 2
+  }
+
+  expect_failures = [edge_container_service.computer]
 }
 
 run "rejects_reused_bearer_tokens" {
@@ -121,17 +131,26 @@ run "rejects_reused_bearer_tokens" {
     sandbox_host_auth_token  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   }
 
-  expect_failures = [edge_worker_version.worker]
+  expect_failures = [edge_container_service.computer]
+}
+
+run "rejects_taksrv_prefixed_published_token" {
+  command = plan
+
+  variables {
+    published_mcp_auth_token = "taksrv_0123456789abcdef0123456789abcdef"
+  }
+
+  expect_failures = [var.published_mcp_auth_token]
 }
 
 run "rejects_unbound_oidc_without_public_creation_choice" {
   command = plan
 
   variables {
-    published_mcp_auth_token     = "0123456789abcdef0123456789abcdef"
     takosumi_accounts_issuer_url = "https://accounts.acme.org"
     oidc_client_id               = "client-comp-01"
   }
 
-  expect_failures = [edge_worker_version.worker]
+  expect_failures = [edge_container_service.computer]
 }

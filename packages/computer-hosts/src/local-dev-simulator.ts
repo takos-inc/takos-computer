@@ -68,6 +68,18 @@ export interface LocalDevSimulatorOptions {
   hostAuthToken?: string;
   publishedMcpAuthToken?: string;
   mcpAuthToken?: string;
+  baseUrl?: string;
+  mcpUrl?: string;
+  oidcIssuerUrl?: string;
+  oidcClientId?: string;
+  oidcClientSecret?: string;
+  oidcRedirectUri?: string;
+  appSessionSecret?: string;
+  appCapsuleId?: string;
+  appWorkspaceId?: string;
+  appAuthRequired?: string;
+  appAllowPublicSandboxCreation?: string;
+  maxSandboxSessionsPerPrincipal?: string;
   takosApiUrl?: string;
   takosToken?: string;
   trustRoutedGuiApi?: boolean;
@@ -339,6 +351,18 @@ export function createLocalDevSandboxHost(
     PUBLISHED_MCP_AUTH_TOKEN: options.publishedMcpAuthToken ??
       LOCAL_DEV_DEFAULTS.publishedMcpAuthToken,
     MCP_AUTH_TOKEN: options.mcpAuthToken ?? LOCAL_DEV_DEFAULTS.mcpAuthToken,
+    BASE_URL: options.baseUrl,
+    MCP_URL: options.mcpUrl,
+    OIDC_ISSUER_URL: options.oidcIssuerUrl,
+    OIDC_CLIENT_ID: options.oidcClientId,
+    OIDC_CLIENT_SECRET: options.oidcClientSecret,
+    OIDC_REDIRECT_URI: options.oidcRedirectUri,
+    APP_SESSION_SECRET: options.appSessionSecret,
+    APP_CAPSULE_ID: options.appCapsuleId,
+    APP_WORKSPACE_ID: options.appWorkspaceId,
+    APP_AUTH_REQUIRED: options.appAuthRequired,
+    APP_ALLOW_PUBLIC_SANDBOX_CREATION: options.appAllowPublicSandboxCreation,
+    MAX_SANDBOX_SESSIONS_PER_PRINCIPAL: options.maxSandboxSessionsPerPrincipal,
     TAKOS_API_URL: options.takosApiUrl,
     TAKOS_TOKEN: options.takosToken,
     TAKOS_TRUST_ROUTED_GUI_API: options.trustRoutedGuiApi ? "1" : undefined,
@@ -431,9 +455,26 @@ export interface SimulatorRuntimeConfig {
   publishedMcpAuthToken: string;
   mcpAuthToken: string;
   hasExplicitTokens: boolean;
+  baseUrl?: string;
+  mcpUrl?: string;
+  oidcIssuerUrl?: string;
+  oidcClientId?: string;
+  oidcClientSecret?: string;
+  oidcRedirectUri?: string;
+  appSessionSecret?: string;
+  appCapsuleId?: string;
+  appWorkspaceId?: string;
+  appAuthRequired?: string;
+  appAllowPublicSandboxCreation?: string;
+  maxSandboxSessionsPerPrincipal?: string;
   takosApiUrl?: string;
   takosToken?: string;
   trustRoutedGuiApi: boolean;
+}
+
+function optionalEnv(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
 }
 
 export function resolveSimulatorRuntimeConfig(
@@ -473,8 +514,24 @@ export function resolveSimulatorRuntimeConfig(
     publishedMcpAuthToken,
     mcpAuthToken,
     hasExplicitTokens,
-    takosApiUrl: env.TAKOS_API_URL ?? undefined,
-    takosToken: env.TAKOS_TOKEN ?? undefined,
+    baseUrl: optionalEnv(env.BASE_URL),
+    mcpUrl: optionalEnv(env.MCP_URL),
+    oidcIssuerUrl: optionalEnv(env.OIDC_ISSUER_URL),
+    oidcClientId: optionalEnv(env.OIDC_CLIENT_ID),
+    oidcClientSecret: optionalEnv(env.OIDC_CLIENT_SECRET),
+    oidcRedirectUri: optionalEnv(env.OIDC_REDIRECT_URI),
+    appSessionSecret: optionalEnv(env.APP_SESSION_SECRET),
+    appCapsuleId: optionalEnv(env.APP_CAPSULE_ID),
+    appWorkspaceId: optionalEnv(env.APP_WORKSPACE_ID),
+    appAuthRequired: optionalEnv(env.APP_AUTH_REQUIRED),
+    appAllowPublicSandboxCreation: optionalEnv(
+      env.APP_ALLOW_PUBLIC_SANDBOX_CREATION,
+    ),
+    maxSandboxSessionsPerPrincipal: optionalEnv(
+      env.MAX_SANDBOX_SESSIONS_PER_PRINCIPAL ?? env.MAX_SANDBOX_SESSIONS_PER_USER,
+    ),
+    takosApiUrl: optionalEnv(env.TAKOS_API_URL),
+    takosToken: optionalEnv(env.TAKOS_TOKEN),
     trustRoutedGuiApi: env.TAKOS_TRUST_ROUTED_GUI_API === "1",
   };
 }
@@ -547,6 +604,18 @@ if (import.meta.main) {
     hostAuthToken: config.hostAuthToken,
     publishedMcpAuthToken: config.publishedMcpAuthToken,
     mcpAuthToken: config.mcpAuthToken,
+    baseUrl: config.baseUrl,
+    mcpUrl: config.mcpUrl,
+    oidcIssuerUrl: config.oidcIssuerUrl,
+    oidcClientId: config.oidcClientId,
+    oidcClientSecret: config.oidcClientSecret,
+    oidcRedirectUri: config.oidcRedirectUri,
+    appSessionSecret: config.appSessionSecret,
+    appCapsuleId: config.appCapsuleId,
+    appWorkspaceId: config.appWorkspaceId,
+    appAuthRequired: config.appAuthRequired,
+    appAllowPublicSandboxCreation: config.appAllowPublicSandboxCreation,
+    maxSandboxSessionsPerPrincipal: config.maxSandboxSessionsPerPrincipal,
     takosApiUrl: config.takosApiUrl,
     takosToken: config.takosToken,
     trustRoutedGuiApi: config.trustRoutedGuiApi,
