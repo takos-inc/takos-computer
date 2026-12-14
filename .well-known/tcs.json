@@ -1,23 +1,24 @@
 {
   "schemaVersion": "tcs.repo/v1",
   "id": "takos-computer",
-  "modulePath": ".",
+  "modulePath": "deploy/takoform-edge-v1",
   "kind": "worker",
   "surface": "service",
-  "provider": "cloudflare",
-  "category": "developer",
+  "provider": "edge",
+  "category": "tools",
+  "tags": ["tools", "agent", "sandbox", "mcp", "container"],
   "suggestedName": "takos-computer",
   "name": {
     "ja": "Takos Computer",
     "en": "Takos Computer"
   },
   "description": {
-    "ja": "シェル・ファイル・プロセス操作の Linux サンドボックスを MCP で公開します。",
-    "en": "Deploys an MCP Linux sandbox for shell, file, and process operations."
+    "ja": "ContainerService/1.0.0 上で scale-to-zero 動作する、AI エージェント向けの Linux サンドボックス実行環境と MCP サーバです。",
+    "en": "A scale-to-zero Linux sandbox execution environment and Streamable HTTP MCP server for AI agents targeting Takoform Edge ContainerService/1.0.0."
   },
   "badge": {
-    "ja": "追加候補",
-    "en": "Installable"
+    "ja": "開発中",
+    "en": "In development"
   },
   "iconUrl": "packages/dashboard/public/icons/computer.svg"
 }

@@ -1,39 +1,34 @@
+output "service_url" {
+  description = "Stable public HTTPS URL assigned by the Host when ingress is \"public\", or null when \"private\"."
+  value       = edge_container_service.computer.url
+}
+
 output "public_url" {
-  description = "Canonical public HTTPS origin for Takos Computer."
-  value       = local.canonical_origin != "" ? local.canonical_origin : edge_worker_endpoint.worker.url
+  description = "Canonical public HTTPS origin for Takos Computer (explicit public_url or Host-assigned service_url)."
+  value       = local.effective_origin
 }
 
 output "launch_url" {
-  description = "Dashboard GUI URL (/gui)."
-  value       = "${local.canonical_origin != "" ? local.canonical_origin : edge_worker_endpoint.worker.url}/gui"
+  description = "Dashboard GUI URL (/gui), or null for private ingress without public_url."
+  value       = local.effective_origin != null ? "${local.effective_origin}/gui" : null
 }
 
 output "mcp_url" {
-  description = "Published Streamable HTTP MCP endpoint (/mcp)."
-  value       = "${local.canonical_origin != "" ? local.canonical_origin : edge_worker_endpoint.worker.url}/mcp"
+  description = "Published Streamable HTTP MCP endpoint (/mcp), or null for private ingress without public_url."
+  value       = local.effective_origin != null ? "${local.effective_origin}/mcp" : null
 }
 
-output "endpoint_url" {
-  description = "Assigned Edge WorkerEndpoint URL."
-  value       = edge_worker_endpoint.worker.url
+output "service_name" {
+  description = "Portable Takoform Resource name of the ContainerService."
+  value       = edge_container_service.computer.name
 }
 
-output "custom_domain_url" {
-  description = "Custom domain URL when custom_domain is set, otherwise null."
-  value       = try(edge_worker_custom_domain.worker[0].url, null)
+output "service_uid" {
+  description = "Host-issued Resource UID of the ContainerService."
+  value       = edge_container_service.computer.id
 }
 
-output "worker_name" {
-  description = "Logical name of the Edge ModuleWorker."
-  value       = edge_module_worker.worker.name
-}
-
-output "session_index_kv_name" {
-  description = "Edge KV namespace name storing the GUI session index (SESSION_INDEX)."
-  value       = edge_kv_namespace.session_index.name
-}
-
-output "sandbox_container_name" {
-  description = "Edge Container logical name running the Linux sandbox runtime."
-  value       = edge_container.sandbox.name
+output "ingress" {
+  description = "Configured ContainerService ingress mode (\"public\" or \"private\")."
+  value       = edge_container_service.computer.spec.ingress
 }

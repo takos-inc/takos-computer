@@ -174,7 +174,7 @@ async function readRequestTextWithLimit(
   }
 }
 
-function collectMissingRuntimeBindings(env: Env): string[] {
+function collectMissingRuntimeBindings(env: Env, requestUrl?: string): string[] {
   const missing: string[] = [];
   if (!env.SANDBOX_CONTAINER) missing.push("SANDBOX_CONTAINER");
   if (!env.SANDBOX_QUOTA) missing.push("SANDBOX_QUOTA");
@@ -184,7 +184,7 @@ function collectMissingRuntimeBindings(env: Env): string[] {
   }
   if (
     !resolvePublishedMcpAuthToken(env) &&
-    !hasPublishedMcpInterfaceOAuth(env)
+    !hasPublishedMcpInterfaceOAuth(env, requestUrl)
   ) {
     missing.push("PUBLISHED_MCP_AUTH_TOKEN or Interface OAuth configuration");
   }
@@ -203,7 +203,7 @@ function collectMissingRuntimeBindings(env: Env): string[] {
 
 // Health
 app.get("/healthz", (c) => {
-  const missing = collectMissingRuntimeBindings(c.env);
+  const missing = collectMissingRuntimeBindings(c.env, c.req.url);
   return c.json({
     status: "ok",
     service: "takos-sandbox-host",
@@ -213,7 +213,7 @@ app.get("/healthz", (c) => {
 });
 
 function readinessResponse(c: AppContext): Response {
-  const missing = collectMissingRuntimeBindings(c.env);
+  const missing = collectMissingRuntimeBindings(c.env, c.req.url);
   return c.json(
     {
       status: missing.length === 0 ? "ok" : "misconfigured",

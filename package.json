@@ -1,6 +1,6 @@
 {
   "name": "@takos-apps/takos-computer",
-  "version": "2.1.4",
+  "version": "2.2.0",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -19,11 +19,12 @@
     "deploy:opentofu": "bun scripts/opentofu-deploy.ts deploy",
     "destroy:opentofu": "bun scripts/opentofu-deploy.ts destroy",
     "check:opentofu": "bun scripts/check-opentofu-deploy.ts",
+    "check:takoform-edge-v1": "tofu -chdir=deploy/takoform-edge-v1 init -backend=false -lockfile=readonly && tofu -chdir=deploy/takoform-edge-v1 validate && tofu -chdir=deploy/takoform-edge-v1 test",
     "test": "LC_ALL=C bun test packages/computer-hosts/src && LC_ALL=C bun test packages/sandbox-service/src && LC_ALL=C bun test scripts",
     "test:all": "bun run test && bun run check:container",
-    "fmt:check": "git diff --check \"$(git hash-object -t tree /dev/null)\" -- .",
+    "fmt:check": "git diff --check \"$(git hash-object -t tree /dev/null)\" -- . && tofu fmt -check -recursive deploy/takoform-edge-v1",
     "typecheck": "tsc --noEmit",
-    "check": "bun run fmt:check && bun run typecheck && bun run test && bun run build:portable && bun run check:opentofu",
+    "check": "bun run fmt:check && bun run typecheck && bun run test && bun run build:portable && bun run check:opentofu && bun run check:takoform-edge-v1",
     "check:dist": "bun scripts/check-dist.ts",
     "check:container": "bun scripts/check-docker-context.ts"
   },

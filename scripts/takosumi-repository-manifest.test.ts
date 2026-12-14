@@ -12,37 +12,67 @@ const options = JSON.parse(
 ) as { options: Array<{ source: { path: string } }> };
 const moduleSource = await readFile(new URL("main.tf", root), "utf8");
 const moduleOutputs = await readFile(new URL("outputs.tf", root), "utf8");
+const edgeModuleSource = await readFile(
+  new URL("deploy/takoform-edge-v1/variables.tf", root),
+  "utf8",
+);
+const edgeModuleOutputs = await readFile(
+  new URL("deploy/takoform-edge-v1/outputs.tf", root),
+  "utf8",
+);
+const tcs = JSON.parse(
+  await readFile(new URL(".well-known/tcs.json", root), "utf8"),
+) as {
+  schemaVersion: string;
+  id: string;
+  modulePath: string;
+  kind: string;
+  surface: string;
+  provider: string;
+  iconUrl: string;
+};
 
-test("Takos Computer publishes the closed Repository manifest for its selectable module", () => {
+test("Takos Computer publishes the closed Repository manifest for its selectable modules", () => {
   expect(Object.keys(manifest).sort()).toEqual([
     "apiVersion",
     "install",
     "kind",
   ]);
-  expect(manifest.apiVersion).toBe("takosumi.com/v2.5");
+  expect(manifest.apiVersion).toBe("takosumi.com/v2.6");
   expect(manifest.kind).toBe("Repository");
   expect(Object.keys(manifest.install)).toEqual(["modules"]);
-  expect(Object.keys(manifest.install.modules)).toEqual(["."]);
-  expect(options.options.map((option) => option.source.path)).toEqual(["."]);
+  expect(Object.keys(manifest.install.modules)).toEqual([
+    ".",
+    "deploy/takoform-edge-v1",
+  ]);
+  expect(options.options.map((option) => option.source.path)).toEqual([
+    ".",
+    "deploy/takoform-edge-v1",
+  ]);
 });
 
 test("manifest references real variables and no secret or host authority", () => {
-  const module = manifest.install.modules["."];
-  const variables = new Set(
-    Array.from(
-      moduleSource.matchAll(/variable\s+"([^"]+)"\s*\{/g),
-      (match) => match[1],
-    ),
-  );
-  for (const name of referencedVariables(module)) {
-    expect(variables.has(name)).toBe(true);
-  }
-  for (const input of module.inputs) {
-    expect(input.secret).toBeUndefined();
-    if (input.source.kind === "module_default") {
-      expect(variableBlock(moduleSource, input.name)).toMatch(
-        /\n\s+default\s+=/,
-      );
+  const sourcesByModule: Record<string, string> = {
+    ".": moduleSource,
+    "deploy/takoform-edge-v1": edgeModuleSource,
+  };
+  for (const [path, module] of Object.entries(manifest.install.modules)) {
+    const source = sourcesByModule[path];
+    expect(source).toBeDefined();
+    const variables = new Set(
+      Array.from(
+        source!.matchAll(/variable\s+"([^"]+)"\s*\{/g),
+        (match) => match[1],
+      ),
+    );
+    for (const name of referencedVariables(module)) {
+      expect(variables.has(name)).toBe(true);
+    }
+    for (const input of module.inputs) {
+      expect(input.secret).toBeUndefined();
+      if (input.source.kind === "module_default") {
+        expect(variableBlock(source!, input.name)).toMatch(/\n\s+default\s+=/);
+      }
     }
   }
   for (const forbidden of [
@@ -188,6 +218,39 @@ test("the selected root module deploys instead of silently applying an empty gra
   expect(cleanupResource).toContain("local.worker_name");
 });
 
+test("deploy/takoform-edge-v1 module declares ContainerService OIDC and ordinary outputs", async () => {
+  const edgeModule = manifest.install.modules["deploy/takoform-edge-v1"];
+  expect(edgeModule).toBeDefined();
+  const outputs = new Set(
+    Array.from(
+      edgeModuleOutputs.matchAll(/output\s+"([^"]+)"\s*\{/g),
+      (match) => match[1],
+    ),
+  );
+  const oidc = edgeModule.requires?.find(
+    (entry) => entry.kind === "identity.oidc",
+  );
+  expect(oidc?.callbackPath).toBe("/gui/api/auth/callback");
+  expect(oidc?.originOutput).toBe("public_url");
+  expect(oidc?.deliver.variables).toEqual({
+    issuerUrl: "takosumi_accounts_issuer_url",
+    clientId: "oidc_client_id",
+    ownerSubject: "takosumi_accounts_owner_sub",
+  });
+  expect(outputs.has("public_url")).toBe(true);
+  for (const entry of edgeModule.interfaces ?? []) {
+    for (const input of Object.values(entry.spec.inputs)) {
+      expect(input.source).toBe("output");
+      expect(outputs.has(input.outputName)).toBe(true);
+    }
+  }
+  expect(tcs.schemaVersion).toBe("tcs.repo/v1");
+  expect(tcs.id).toBe("takos-computer");
+  expect(tcs.modulePath).toBe("deploy/takoform-edge-v1");
+  expect(tcs.provider).toBe("edge");
+  expect(await Bun.file(new URL(tcs.iconUrl, root)).exists()).toBe(true);
+});
+
 function variableBlock(source: string, name: string): string {
   const start = source.indexOf(`variable "${name}" {`);
   const next = source.indexOf("\nvariable ", start + 1);
@@ -231,6 +294,7 @@ interface RepositoryModule {
   requires?: Array<{
     kind: string;
     callbackPath?: string;
+    originOutput?: string;
     deliver: { variables: Record<string, string> };
   }>;
   interfaces?: Array<{
