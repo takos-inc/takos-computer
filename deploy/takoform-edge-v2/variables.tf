@@ -11,16 +11,18 @@ variable "project_name" {
 }
 
 variable "container_image" {
-  description = "Digest-pinned OCI image reference with explicit registry built from deploy/docker/Dockerfile (e.g. ghcr.io/takos-inc/takos-computer:2.2.0@sha256:<64-hex-digest>)."
+  description = "Digest-pinned OCI image reference with explicit public registry built from deploy/docker/Dockerfile (e.g. ghcr.io/takos-inc/takos-computer:2.2.0@sha256:<64-hex-digest>)."
   type        = string
   nullable    = false
 
   validation {
     condition = (
       length(trimspace(var.container_image)) <= 512 &&
-      can(regex("^([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?)(:[0-9]{1,5})?/[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?@sha256:[0-9a-f]{64}$", trimspace(var.container_image)))
+      can(regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(:[1-9][0-9]{0,4})?/[a-z0-9]+([._-][a-z0-9]+)*(/[a-z0-9]+([._-][a-z0-9]+)*)*(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?@sha256:[0-9a-f]{64}$", trimspace(var.container_image))) &&
+      !can(regex("^[0-9]+(\\.[0-9]+){3}(:|/)", trimspace(var.container_image))) &&
+      !can(regex("^[^/:]+\\.(localhost|local|internal|lan|home\\.arpa|test|invalid|example)(:|/)", trimspace(var.container_image)))
     )
-    error_message = "container_image must be an immutable digest-pinned OCI image reference with an explicit registry (<registry>/<repository>[:tag]@sha256:<64-lowercase-hex>)."
+    error_message = "container_image must be an immutable digest-pinned OCI image reference with an explicit public registry (<registry>/<repository>[:tag]@sha256:<64-lowercase-hex>)."
   }
 }
 
@@ -73,14 +75,14 @@ variable "memory_mb" {
 }
 
 variable "disk_mb" {
-  description = "Ephemeral disk allocation in MiB per Container instance (512..102400)."
+  description = "Ephemeral disk allocation in MiB per Container instance (512..20480)."
   type        = number
   default     = 2048
   nullable    = false
 
   validation {
-    condition     = floor(var.disk_mb) == var.disk_mb && var.disk_mb >= 512 && var.disk_mb <= 102400
-    error_message = "disk_mb must be an integer from 512 through 102400."
+    condition     = floor(var.disk_mb) == var.disk_mb && var.disk_mb >= 512 && var.disk_mb <= 20480
+    error_message = "disk_mb must be an integer from 512 through 20480."
   }
 }
 
@@ -104,26 +106,26 @@ variable "sandbox_outbound_internet" {
 }
 
 variable "min_instances" {
-  description = "Minimum warm instances (0..100). Defaults to 0 for scale-to-zero."
+  description = "Minimum warm instances (0..10). Defaults to 0 for scale-to-zero."
   type        = number
   default     = 0
   nullable    = false
 
   validation {
-    condition     = floor(var.min_instances) == var.min_instances && var.min_instances >= 0 && var.min_instances <= 100
-    error_message = "min_instances must be an integer from 0 through 100."
+    condition     = floor(var.min_instances) == var.min_instances && var.min_instances >= 0 && var.min_instances <= 10
+    error_message = "min_instances must be an integer from 0 through 10."
   }
 }
 
 variable "max_instances" {
-  description = "Maximum concurrent instances (1..1000; must be >= min_instances). Defaults to 1 because standalone Container sessions live in single-instance memory."
+  description = "Maximum concurrent instances (1..100; must be >= min_instances). Defaults to 1 because standalone Container sessions live in single-instance memory."
   type        = number
   default     = 1
   nullable    = false
 
   validation {
-    condition     = floor(var.max_instances) == var.max_instances && var.max_instances >= 1 && var.max_instances <= 1000
-    error_message = "max_instances must be an integer from 1 through 1000."
+    condition     = floor(var.max_instances) == var.max_instances && var.max_instances >= 1 && var.max_instances <= 100
+    error_message = "max_instances must be an integer from 1 through 100."
   }
 }
 

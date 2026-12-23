@@ -113,6 +113,47 @@ run "rejects_unpinned_container_image" {
   expect_failures = [var.container_image]
 }
 
+run "rejects_non_public_registry_image" {
+  command = plan
+
+  variables {
+    container_image = "localhost:5000/takos-computer@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  }
+
+  expect_failures = [var.container_image]
+}
+
+run "rejects_disk_mb_above_container_v2_limit" {
+  command = plan
+
+  variables {
+    disk_mb = 20481
+  }
+
+  expect_failures = [var.disk_mb]
+}
+
+run "rejects_min_instances_above_container_v2_limit" {
+  command = plan
+
+  variables {
+    min_instances = 11
+    max_instances = 11
+  }
+
+  expect_failures = [var.min_instances]
+}
+
+run "rejects_max_instances_above_container_v2_limit" {
+  command = plan
+
+  variables {
+    max_instances = 101
+  }
+
+  expect_failures = [var.max_instances]
+}
+
 run "rejects_scale_max_below_min" {
   command = plan
 
