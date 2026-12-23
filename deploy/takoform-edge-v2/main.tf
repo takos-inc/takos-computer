@@ -4,7 +4,7 @@ terraform {
   required_providers {
     edge = {
       source  = "registry.opentofu.org/takos-inc/edge"
-      version = ">= 1.1.0, < 2.0.0"
+      version = "~> 2.0"
     }
     random = {
       source  = "registry.opentofu.org/hashicorp/random"
@@ -15,7 +15,8 @@ terraform {
 
 locals {
   canonical_origin = trimsuffix(trimspace(var.public_url), "/")
-  effective_origin = local.canonical_origin != "" ? local.canonical_origin : edge_container_service.computer.url
+  service_origin   = edge_container.computer.url != null ? trimsuffix(edge_container.computer.url, "/") : null
+  effective_origin = local.canonical_origin != "" ? local.canonical_origin : local.service_origin
 
   accounts_issuer    = trimsuffix(trimspace(var.takosumi_accounts_issuer_url), "/")
   accounts_owner_sub = trimspace(var.takosumi_accounts_owner_sub)
@@ -46,8 +47,8 @@ locals {
   effective_session_secret      = local.has_session_secret_var ? trimspace(var.app_session_secret) : (local.allocate_session_secret ? random_bytes.app_session_secret[0].hex : "")
   effective_oidc_redirect       = local.oidc_redirect != "" ? local.oidc_redirect : (local.canonical_origin != "" ? "${local.canonical_origin}/gui/api/auth/callback" : "")
 
-  # ContainerService/1.0.0 supplies PORT from spec.port automatically; never
-  # declare PORT, CLOUDFLARE_*, or TAKOFORM_* in spec.environment.
+  # Container/2.0.0 supplies PORT from spec.port automatically; do not set PORT
+  # in spec.env.
   service_environment = merge(
     {
       HOST                               = "0.0.0.0"
@@ -110,24 +111,32 @@ resource "random_bytes" "app_session_secret" {
   length = 32
 }
 
-resource "edge_container_service" "computer" {
+resource "edge_container" "computer" {
   name = var.project_name
 
   spec = {
-    image                   = local.container_image
-    port                    = var.service_port
-    health_path             = "/healthz"
-    environment             = local.service_environment
-    required_sensitive_vars = local.service_private_names
-    ingress                 = var.ingress
-    outbound_internet       = var.sandbox_outbound_internet
+    image     = local.container_image
+    exposure  = var.ingress
+    port      = var.service_port
+    cpu       = var.cpu
+    memory_mb = var.memory_mb
+    disk_mb   = var.disk_mb
 
-    scale = {
-      min_instances           = var.min_instances
-      max_instances           = var.max_instances
-      concurrency             = var.concurrency
-      request_timeout_seconds = var.request_timeout_seconds
+    health_check = {
+      path                    = "/healthz"
+      timeout_seconds         = 5
+      startup_timeout_seconds = 30
     }
+
+    scaling = {
+      min_instances = var.min_instances
+      max_instances = var.max_instances
+    }
+
+    shutdown_grace_seconds = var.shutdown_grace_seconds
+    egress                 = var.sandbox_outbound_internet ? "internet" : "none"
+    env                    = local.service_environment
+    required_secrets       = local.service_private_names
   }
 
   private_inputs_wo         = local.service_private_inputs

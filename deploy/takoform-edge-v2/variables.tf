@@ -1,5 +1,5 @@
 variable "project_name" {
-  description = "Portable Takoform Resource name for this Takos Computer ContainerService in the target Edge Space."
+  description = "Portable Takoform Resource name for this Takos Computer Container in the target Edge Space."
   type        = string
   default     = "takos-computer"
   nullable    = false
@@ -25,7 +25,7 @@ variable "container_image" {
 }
 
 variable "service_port" {
-  description = "Container HTTP listening port (1..65535). The ContainerService runtime supplies PORT automatically and the container binds 0.0.0.0."
+  description = "Container HTTP listening port (1..65535). The Container/2.0.0 runtime supplies PORT automatically and the container binds 0.0.0.0."
   type        = number
   default     = 8788
   nullable    = false
@@ -37,7 +37,7 @@ variable "service_port" {
 }
 
 variable "ingress" {
-  description = "ContainerService ingress mode: \"public\" exposes a Host-assigned HTTPS URL; \"private\" omits public ingress."
+  description = "Container/2.0.0 exposure mode: \"public\" exposes a Host-assigned HTTPS URL; \"private\" omits public ingress."
   type        = string
   default     = "public"
   nullable    = false
@@ -48,8 +48,56 @@ variable "ingress" {
   }
 }
 
+variable "cpu" {
+  description = "vCPU allocation per Container instance (0.25, 0.5, 1, 2, or 4)."
+  type        = number
+  default     = 1
+  nullable    = false
+
+  validation {
+    condition     = contains([0.25, 0.5, 1, 2, 4], var.cpu)
+    error_message = "cpu must be one of 0.25, 0.5, 1, 2, or 4."
+  }
+}
+
+variable "memory_mb" {
+  description = "Memory limit in MiB per Container instance (128..16384)."
+  type        = number
+  default     = 1024
+  nullable    = false
+
+  validation {
+    condition     = floor(var.memory_mb) == var.memory_mb && var.memory_mb >= 128 && var.memory_mb <= 16384
+    error_message = "memory_mb must be an integer from 128 through 16384."
+  }
+}
+
+variable "disk_mb" {
+  description = "Ephemeral disk allocation in MiB per Container instance (512..102400)."
+  type        = number
+  default     = 2048
+  nullable    = false
+
+  validation {
+    condition     = floor(var.disk_mb) == var.disk_mb && var.disk_mb >= 512 && var.disk_mb <= 102400
+    error_message = "disk_mb must be an integer from 512 through 102400."
+  }
+}
+
+variable "shutdown_grace_seconds" {
+  description = "Graceful SIGTERM drain window in seconds (5..900)."
+  type        = number
+  default     = 30
+  nullable    = false
+
+  validation {
+    condition     = floor(var.shutdown_grace_seconds) == var.shutdown_grace_seconds && var.shutdown_grace_seconds >= 5 && var.shutdown_grace_seconds <= 900
+    error_message = "shutdown_grace_seconds must be an integer from 5 through 900."
+  }
+}
+
 variable "sandbox_outbound_internet" {
-  description = "Allow outbound public internet egress from the Linux sandbox ContainerService."
+  description = "Allow outbound public internet egress from the Linux sandbox Container."
   type        = bool
   default     = true
   nullable    = false
@@ -68,7 +116,7 @@ variable "min_instances" {
 }
 
 variable "max_instances" {
-  description = "Maximum concurrent instances (1..1000; must be >= min_instances). Defaults to 1 because standalone ContainerService sessions live in single-instance memory."
+  description = "Maximum concurrent instances (1..1000; must be >= min_instances). Defaults to 1 because standalone Container sessions live in single-instance memory."
   type        = number
   default     = 1
   nullable    = false
@@ -79,32 +127,8 @@ variable "max_instances" {
   }
 }
 
-variable "concurrency" {
-  description = "Maximum concurrent requests per instance (1..1000)."
-  type        = number
-  default     = 8
-  nullable    = false
-
-  validation {
-    condition     = floor(var.concurrency) == var.concurrency && var.concurrency >= 1 && var.concurrency <= 1000
-    error_message = "concurrency must be an integer from 1 through 1000."
-  }
-}
-
-variable "request_timeout_seconds" {
-  description = "Maximum HTTP request duration in seconds (1..3600)."
-  type        = number
-  default     = 300
-  nullable    = false
-
-  validation {
-    condition     = floor(var.request_timeout_seconds) == var.request_timeout_seconds && var.request_timeout_seconds >= 1 && var.request_timeout_seconds <= 3600
-    error_message = "request_timeout_seconds must be an integer from 1 through 3600."
-  }
-}
-
 variable "public_url" {
-  description = "Optional canonical HTTPS origin (no trailing slash). Leave empty to use the Host-assigned ContainerService URL."
+  description = "Optional canonical HTTPS origin (no trailing slash). Leave empty to use the Host-assigned Container URL."
   type        = string
   default     = ""
   nullable    = false
