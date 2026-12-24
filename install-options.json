@@ -17,12 +17,12 @@
       }
     },
     {
-      "id": "takoform-edge-v1",
-      "title": "Takoform Edge v1 (ContainerService)",
-      "description": "Deploy as a scale-to-zero ContainerService/1.0.0 resource on a compatible Takoform Edge host.",
+      "id": "takoform-edge-v2",
+      "title": "Takoform Edge 2.0.0 (Container)",
+      "description": "Deploy as a scale-to-zero Container/2.0.0 resource on a compatible Takoform Edge 2.0.0 host.",
       "source": {
         "url": "https://github.com/takos-inc/takos-computer.git",
-        "path": "deploy/takoform-edge-v1"
+        "path": "deploy/takoform-edge-v2"
       }
     }
   ]

@@ -13,11 +13,11 @@ const options = JSON.parse(
 const moduleSource = await readFile(new URL("main.tf", root), "utf8");
 const moduleOutputs = await readFile(new URL("outputs.tf", root), "utf8");
 const edgeModuleSource = await readFile(
-  new URL("deploy/takoform-edge-v1/variables.tf", root),
+  new URL("deploy/takoform-edge-v2/variables.tf", root),
   "utf8",
 );
 const edgeModuleOutputs = await readFile(
-  new URL("deploy/takoform-edge-v1/outputs.tf", root),
+  new URL("deploy/takoform-edge-v2/outputs.tf", root),
   "utf8",
 );
 const tcs = JSON.parse(
@@ -43,18 +43,18 @@ test("Takos Computer publishes the closed Repository manifest for its selectable
   expect(Object.keys(manifest.install)).toEqual(["modules"]);
   expect(Object.keys(manifest.install.modules)).toEqual([
     ".",
-    "deploy/takoform-edge-v1",
+    "deploy/takoform-edge-v2",
   ]);
   expect(options.options.map((option) => option.source.path)).toEqual([
     ".",
-    "deploy/takoform-edge-v1",
+    "deploy/takoform-edge-v2",
   ]);
 });
 
 test("manifest references real variables and no secret or host authority", () => {
   const sourcesByModule: Record<string, string> = {
     ".": moduleSource,
-    "deploy/takoform-edge-v1": edgeModuleSource,
+    "deploy/takoform-edge-v2": edgeModuleSource,
   };
   for (const [path, module] of Object.entries(manifest.install.modules)) {
     const source = sourcesByModule[path];
@@ -218,8 +218,8 @@ test("the selected root module deploys instead of silently applying an empty gra
   expect(cleanupResource).toContain("local.worker_name");
 });
 
-test("deploy/takoform-edge-v1 module declares ContainerService OIDC and ordinary outputs", async () => {
-  const edgeModule = manifest.install.modules["deploy/takoform-edge-v1"];
+test("deploy/takoform-edge-v2 module declares Container/2.0.0 OIDC and ordinary outputs", async () => {
+  const edgeModule = manifest.install.modules["deploy/takoform-edge-v2"];
   expect(edgeModule).toBeDefined();
   const outputs = new Set(
     Array.from(
@@ -246,7 +246,7 @@ test("deploy/takoform-edge-v1 module declares ContainerService OIDC and ordinary
   }
   expect(tcs.schemaVersion).toBe("tcs.repo/v1");
   expect(tcs.id).toBe("takos-computer");
-  expect(tcs.modulePath).toBe("deploy/takoform-edge-v1");
+  expect(tcs.modulePath).toBe("deploy/takoform-edge-v2");
   expect(tcs.provider).toBe("edge");
   expect(await Bun.file(new URL(tcs.iconUrl, root)).exists()).toBe(true);
 });

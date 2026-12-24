@@ -104,24 +104,24 @@ See [`deploy/cloudflare/README.md`](deploy/cloudflare/README.md) for custom doma
 
 The repository root `main.tf` provisions `SESSION_INDEX` KV and invokes pinned Wrangler `4.112.0` (`bun run deploy:opentofu` / `bun run destroy:opentofu`) in one `tofu apply` / `tofu destroy` lifecycle. Supply a digest-pinned `container_image` when Docker is unavailable on the runner.
 
-### 4. Takoform Edge v1 (`ContainerService/1.0.0`) / Takosumi
+### 4. Takoform Edge 2.0.0 (`Container/2.0.0`) / Takosumi
 
-Deploy as a standalone scale-to-zero (`min_instances = 0`) OCI HTTP service on any Takoform Edge Forms `ContainerService/1.0.0` host using `registry.opentofu.org/takos-inc/edge` (`>= 1.1.0, < 2.0.0`) via [`deploy/takoform-edge-v1/`](deploy/takoform-edge-v1/README.md):
+Deploy as a standalone scale-to-zero (`min_instances = 0`) OCI HTTP service on any Takoform Edge Forms `2.0.0` host using `registry.opentofu.org/takos-inc/edge` (`~> 2.0`) via [`deploy/takoform-edge-v2/`](deploy/takoform-edge-v2/README.md):
 
 ```sh
 export TAKOFORM_ENDPOINT="https://api.takoserver.com"
 export TAKOFORM_TOKEN="<bearer-token>"
 export TAKOFORM_ALLOWANCE_ID="<allowance-id>"
 
-tofu -chdir=deploy/takoform-edge-v1 init
-tofu -chdir=deploy/takoform-edge-v1 apply \
+tofu -chdir=deploy/takoform-edge-v2 init
+tofu -chdir=deploy/takoform-edge-v2 apply \
   -var container_image="ghcr.io/takos-inc/takos-computer:2.2.0@sha256:<64-hex-digest>" \
   -var takosumi_capsule_id="<capsule-id>" \
   -var takosumi_accounts_issuer_url="https://accounts.example.com" \
   -var oidc_client_id="<oidc-client-id>"
 ```
 
-For Takosumi catalog integration, `.well-known/takosumi.json`, `.well-known/tcs.json`, and `install-options.json` declare the root Cloudflare module and the `deploy/takoform-edge-v1` `ContainerService/1.0.0` module, including the `/gui` launcher and `/mcp` interface blueprint.
+For Takosumi catalog integration, `.well-known/takosumi.json`, `.well-known/tcs.json`, and `install-options.json` declare the root Cloudflare module and the `deploy/takoform-edge-v2` `Container/2.0.0` module, including the `/gui` launcher and `/mcp` interface blueprint.
 
 ## MCP Tools
 

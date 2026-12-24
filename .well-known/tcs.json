@@ -1,7 +1,7 @@
 {
   "schemaVersion": "tcs.repo/v1",
   "id": "takos-computer",
-  "modulePath": "deploy/takoform-edge-v1",
+  "modulePath": "deploy/takoform-edge-v2",
   "kind": "worker",
   "surface": "service",
   "provider": "edge",
@@ -13,8 +13,8 @@
     "en": "Takos Computer"
   },
   "description": {
-    "ja": "ContainerService/1.0.0 上で scale-to-zero 動作する、AI エージェント向けの Linux サンドボックス実行環境と MCP サーバです。",
-    "en": "A scale-to-zero Linux sandbox execution environment and Streamable HTTP MCP server for AI agents targeting Takoform Edge ContainerService/1.0.0."
+    "ja": "Container/2.0.0 上で scale-to-zero 動作する、AI エージェント向けの Linux サンドボックス実行環境と MCP サーバです。",
+    "en": "A scale-to-zero Linux sandbox execution environment and Streamable HTTP MCP server for AI agents targeting Takoform Edge Container/2.0.0."
   },
   "badge": {
     "ja": "開発中",
