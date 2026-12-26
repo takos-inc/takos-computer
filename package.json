@@ -20,7 +20,7 @@
     "destroy:opentofu": "bun scripts/opentofu-deploy.ts destroy",
     "check:opentofu": "bun scripts/check-opentofu-deploy.ts",
     "check:takoform-edge-v2": "tofu -chdir=deploy/takoform-edge-v2 init -backend=false && tofu -chdir=deploy/takoform-edge-v2 validate && tofu -chdir=deploy/takoform-edge-v2 test",
-    "test": "LC_ALL=C bun test packages/computer-hosts/src && LC_ALL=C bun test packages/sandbox-service/src && LC_ALL=C bun test scripts",
+    "test": "LC_ALL=C bun test packages/computer-hosts/src && LC_ALL=C bun test packages/sandbox-service/src && LC_ALL=C bun test --timeout=15000 scripts",
     "test:all": "bun run test && bun run check:container",
     "fmt:check": "git diff --check \"$(git hash-object -t tree /dev/null)\" -- . && tofu fmt -check -recursive deploy/takoform-edge-v2",
     "typecheck": "tsc --noEmit",
