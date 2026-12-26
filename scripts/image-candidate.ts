@@ -104,6 +104,8 @@ function statementMatches(bytes: Uint8Array, identity: ImageIdentity): string {
   const predicateType = statement.predicateType;
   const predicate = statement.predicate as {
     buildDefinition?: { externalParameters?: unknown };
+    invocation?: { parameters?: { args?: Record<string, unknown> } };
+    metadata?: Record<string, unknown>;
   } | undefined;
   const externalParameters = predicate?.buildDefinition?.externalParameters;
   const contains = (value: unknown, expected: string, argName: string): boolean => {
@@ -122,17 +124,29 @@ function statementMatches(bytes: Uint8Array, identity: ImageIdentity): string {
     }
     return false;
   };
-  if (
-    typeof predicateType !== "string" ||
-    !predicateType.startsWith("https://slsa.dev/provenance/") ||
-    !contains(
+  const buildArgs = predicate?.invocation?.parameters?.args ?? {};
+  const buildkitMetadata = predicate?.metadata?.[
+    "https://mobyproject.org/buildkit@v1#metadata"
+  ] as { vcs?: { revision?: unknown; source?: unknown } } | undefined;
+  const sourceCommitMatches =
+    buildkitMetadata?.vcs?.revision === identity.sourceCommit &&
+    buildkitMetadata?.vcs?.source === `${IMAGE_SOURCE_URL}.git`;
+  const buildArgsMatch =
+    buildArgs["build-arg:TAKOS_COMPUTER_SOURCE_COMMIT"] === identity.sourceCommit &&
+    buildArgs["build-arg:TAKOS_COMPUTER_VERSION"] === identity.version;
+  const v1ParametersMatch =
+    contains(
       externalParameters,
       identity.sourceCommit,
       "TAKOS_COMPUTER_SOURCE_COMMIT",
-    ) ||
-    !contains(externalParameters, identity.version, "TAKOS_COMPUTER_VERSION")
+    ) &&
+    contains(externalParameters, identity.version, "TAKOS_COMPUTER_VERSION");
+  if (
+    typeof predicateType !== "string" ||
+    !/^https:\/\/slsa\.dev\/provenance\/(?:v0\.2|v1(?:\/|$))/u.test(predicateType) ||
+    !(sourceCommitMatches && buildArgsMatch) && !v1ParametersMatch
   ) {
-    throw new Error("provenance does not bind the candidate version and source commit");
+    throw new Error("provenance does not bind the candidate repository, version, and source commit");
   }
   return predicateType;
 }
@@ -199,8 +213,21 @@ export function inspectOciImage(
   if (!/^[a-f0-9]{40,64}$/u.test(identity.sourceCommit)) {
     throw new Error("source commit must be a full Git object id");
   }
-  const indexBytes = archiveEntry(archive, "index.json");
-  const index = decodeJson<Index>(indexBytes, "OCI index");
+  const layoutBytes = archiveEntry(archive, "index.json");
+  const layout = decodeJson<Index>(layoutBytes, "OCI layout index");
+  const roots = layout.manifests ?? [];
+  if (
+    roots.length !== 1 ||
+    roots[0]?.mediaType !== "application/vnd.oci.image.index.v1+json"
+  ) {
+    throw new Error("OCI archive must contain one top-level image index");
+  }
+  const indexDigest = roots[0].digest;
+  assertDigest(indexDigest, "top-level image index");
+  const index = decodeJson<Index>(
+    localBlob(archive, indexDigest, "top-level image index"),
+    "top-level image index",
+  );
   const descriptors = index.manifests ?? [];
   const images = descriptors.filter((item) =>
     item.platform?.os === "linux" && item.platform.architecture === "amd64"
@@ -228,7 +255,7 @@ export function inspectOciImage(
     identity,
   );
   return {
-    indexDigest: digestOf(indexBytes),
+    indexDigest,
     platformDigest,
     sourceCommit: identity.sourceCommit,
     version: identity.version,

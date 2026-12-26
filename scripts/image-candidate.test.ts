@@ -42,10 +42,23 @@ function fixtureFetch(options: { wrongDigest?: boolean; wrongRevision?: boolean 
   const platformDigest = digest(platformManifest);
   const statement = bytes({
     _type: "https://in-toto.io/Statement/v1",
-    predicateType: "https://slsa.dev/provenance/v1",
+    predicateType: "https://slsa.dev/provenance/v0.2",
     predicate: {
-      buildDefinition: {
-        externalParameters: { sourceCommit, version },
+      invocation: {
+        parameters: {
+          args: {
+            "build-arg:TAKOS_COMPUTER_SOURCE_COMMIT": sourceCommit,
+            "build-arg:TAKOS_COMPUTER_VERSION": version,
+          },
+        },
+      },
+      metadata: {
+        "https://mobyproject.org/buildkit@v1#metadata": {
+          vcs: {
+            revision: sourceCommit,
+            source: `${IMAGE_SOURCE_URL}.git`,
+          },
+        },
       },
     },
   });
@@ -135,7 +148,7 @@ test("GHCR readback checks the exact digest, linux/amd64 labels, and SLSA proven
   expect(evidence.indexDigest).toBe(fixture.indexDigest);
   expect(evidence.sourceCommit).toBe(sourceCommit);
   expect(evidence.version).toBe(version);
-  expect(evidence.provenancePredicateType).toBe("https://slsa.dev/provenance/v1");
+  expect(evidence.provenancePredicateType).toBe("https://slsa.dev/provenance/v0.2");
   expect(fixture.requests.every((url) => url.startsWith("https://ghcr.io/"))).toBe(true);
   expect(fixture.requests.some((url) => url.includes(IMAGE_REPOSITORY))).toBe(true);
 });
