@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import {
+  IMAGE_CANDIDATE_SURFACE,
+  IMAGE_READBACK_SURFACE,
   RELEASE_SURFACE,
   type CommandResult,
   type DeployDependencies,
@@ -163,10 +165,12 @@ describe("Takos Computer immutable source release", () => {
       }>;
     };
     expect(contract.kind).toBe("takos.deploy-contract@v2");
-    expect(contract.surfaces).toHaveLength(1);
-    expect(contract.surfaces[0]?.surface).toBe(RELEASE_SURFACE);
-    expect(contract.surfaces[0]?.triggers).toEqual(["published-identity"]);
-    expect(Object.keys(contract.surfaces[0]?.obligations ?? {}).sort()).toEqual(
+    expect(contract.surfaces).toHaveLength(3);
+    const sourceRelease = contract.surfaces.find(
+      (surface) => surface.surface === RELEASE_SURFACE,
+    );
+    expect(sourceRelease?.triggers).toEqual(["published-identity"]);
+    expect(Object.keys(sourceRelease?.obligations ?? {}).sort()).toEqual(
       [
         "failure-handling",
         "no-overwrite",
@@ -175,6 +179,19 @@ describe("Takos Computer immutable source release", () => {
         "reversal",
       ],
     );
+    for (const surface of contract.surfaces.filter(
+      (item) => item.surface !== RELEASE_SURFACE,
+    )) {
+      expect(Object.keys(surface.obligations).sort()).toEqual(
+        [
+          "failure-handling",
+          "no-overwrite",
+          "post-conditions",
+          "provenance",
+          "reversal",
+        ],
+      );
+    }
   });
 
   test("package.json and README own the reviewed source-release identity", async () => {
@@ -193,6 +210,48 @@ describe("Takos Computer immutable source release", () => {
       "bun run deploy -- takos-computer-source-release",
     );
     expect(readme).toContain(`refs/tags/v${packageJson.version}`);
+  });
+
+  test("image candidate blocks dirty source and output inside the repository", () => {
+    const dirty = fakeDependencies({ dirty: " M deploy/docker/Dockerfile" });
+    expect(
+      runDeploy(
+        [IMAGE_CANDIDATE_SURFACE, "--output", "/root/dev/tmp/candidate.oci.tar"],
+        dirty.dependencies,
+      ),
+    ).toBe(1);
+    expect(dirty.stderr.join("")).toContain("worktree is not clean");
+    expect(commandStrings(dirty.calls)).not.toContain("bun run check");
+    expect(commandStrings(dirty.calls).some((call) => call.startsWith("docker "))).toBe(false);
+
+    const insideRepo = fakeDependencies();
+    expect(
+      runDeploy(
+        [IMAGE_CANDIDATE_SURFACE, "--output", `${process.cwd()}/candidate.oci.tar`],
+        insideRepo.dependencies,
+      ),
+    ).toBe(1);
+    expect(insideRepo.stderr.join("")).toContain("outside the repository");
+  });
+
+  test("image readback dispatches only an immutable digest and exact candidate identity", () => {
+    const fake = fakeDependencies();
+    expect(
+      runDeploy(
+        [
+          IMAGE_READBACK_SURFACE,
+          "--candidate", "/root/dev/tmp/candidate.oci.tar",
+          "--digest", `sha256:${"c".repeat(64)}`,
+          "--version", "2.2.2",
+          "--source-commit", COMMIT,
+        ],
+        fake.dependencies,
+      ),
+    ).toBe(127);
+    expect(commandStrings(fake.calls)).toEqual([
+      `bun scripts/image-readback.ts --candidate /root/dev/tmp/candidate.oci.tar --digest sha256:${"c".repeat(64)} --version 2.2.2 --source-commit ${COMMIT}`,
+    ]);
+    expect(commandStrings(fake.calls).join(" ")).not.toContain("push");
   });
 
   test.each([

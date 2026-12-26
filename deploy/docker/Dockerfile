@@ -25,6 +25,13 @@ RUN bun install --frozen-lockfile && bun run build:dashboard
 
 FROM docker.io/oven/bun@sha256:50317d83cd5a5ae1d8b35b3379c69f57ce1a0dbf4def91f0965653d767851834
 
+ARG TAKOS_COMPUTER_SOURCE_COMMIT=local
+ARG TAKOS_COMPUTER_VERSION=local
+LABEL org.opencontainers.image.title="Takos Computer" \
+  org.opencontainers.image.source="https://github.com/takos-inc/takos-computer" \
+  org.opencontainers.image.revision="${TAKOS_COMPUTER_SOURCE_COMMIT}" \
+  org.opencontainers.image.version="${TAKOS_COMPUTER_VERSION}"
+
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates git curl jq build-essential python3 util-linux \
     && rm -rf /var/lib/apt/lists/*

@@ -183,6 +183,37 @@ bun run deploy -- takos-computer-source-release --execute   # Create and verify 
 
 GitHub Actions never creates tags or releases. Existing tags are never overwritten or force-pushed; publish fixes under a higher SemVer version.
 
+### Local OCI candidate and immutable readback
+
+The image candidate command builds a linux/amd64 OCI archive from one clean
+source commit. It passes the package version and full Git commit into OCI
+labels and BuildKit SLSA provenance, then verifies those fields, the platform,
+and all referenced content digests locally. The output path must be new and
+outside this repository. The command does not start a container or publish an
+image.
+
+```sh
+bun run deploy -- takos-computer-image-candidate \
+  --output /root/dev/tmp/takos-computer-v2.2.2.oci.tar
+```
+
+After an immutable image upload has been separately authorized and completed,
+the readback command checks the exact GHCR index digest, linux/amd64 config,
+source/version labels, and provenance using anonymous pull access only. It
+accepts no tag and performs no registry writes.
+
+```sh
+bun run deploy -- takos-computer-image-readback \
+  --candidate /root/dev/tmp/takos-computer-v2.2.2.oci.tar \
+  --digest sha256:<oci-index-digest> \
+  --version 2.2.2 \
+  --source-commit <full-git-commit>
+```
+
+The source tag release and image upload remain separate actions. A green local
+candidate build does not publish the source tag, upload an image, or make the
+image publicly installable.
+
 ## Security and License
 
 Report vulnerabilities privately to **security@takos.jp** (see [`SECURITY.md`](SECURITY.md)). Licensed under MIT (see `LICENSE`).
