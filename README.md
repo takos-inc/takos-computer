@@ -173,12 +173,12 @@ bun run check:dist  # Verify built bundle outputs
 bun run test:all    # All tests plus Docker build-context check
 ```
 
-Takosumi resolves stable SemVer installs from immutable annotated Git tags rather than GitHub Release assets. The current release identity derived from `package.json` is `v2.2.0` (`refs/tags/v2.2.0`).
+Takosumi resolves stable SemVer installs from immutable annotated Git tags rather than GitHub Release assets. The local source-release candidate version in `package.json` is `v2.2.2`; this candidate has not been tagged or published.
 
 ```sh
 bun run deploy -- --contract                                # Inspect deploy contract (read-only)
 bun run deploy -- takos-computer-source-release             # Dry-run verification on clean origin/main
-bun run deploy -- takos-computer-source-release --execute   # Create and verify annotated tag refs/tags/v2.2.0
+bun run deploy -- takos-computer-source-release --execute   # Create and verify annotated tag refs/tags/v2.2.2 after review
 ```
 
 GitHub Actions never creates tags or releases. Existing tags are never overwritten or force-pushed; publish fixes under a higher SemVer version.

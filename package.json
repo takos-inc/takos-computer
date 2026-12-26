@@ -1,6 +1,6 @@
 {
   "name": "@takos-apps/takos-computer",
-  "version": "2.2.0",
+  "version": "2.2.2",
   "license": "MIT",
   "private": true,
   "type": "module",

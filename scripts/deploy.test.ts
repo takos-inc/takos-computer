@@ -9,7 +9,7 @@ import {
 
 const COMMIT = "1234567890abcdef1234567890abcdef12345678";
 const TAG_OBJECT = "abcdef1234567890abcdef1234567890abcdef12";
-const TAG = "v2.2.0";
+const TAG = "v2.2.2";
 
 interface FakeOptions {
   dirty?: string;
@@ -30,7 +30,7 @@ function fakeDependencies(options: FakeOptions = {}) {
   let pushed = false;
 
   const dependencies: DeployDependencies = {
-    readVersion: () => "2.2.0",
+    readVersion: () => "2.2.2",
     stdout: (text) => stdout.push(text),
     stderr: (text) => stderr.push(text),
     run(command, args): CommandResult {
@@ -186,7 +186,7 @@ describe("Takos Computer immutable source release", () => {
       version: string;
       scripts: Record<string, string>;
     };
-    expect(packageJson.version).toBe("2.2.0");
+    expect(packageJson.version).toBe("2.2.2");
     expect(packageJson.scripts.deploy).toBe("bun scripts/deploy.ts");
     expect(readme).toContain(`v${packageJson.version}`);
     expect(readme).toContain(
@@ -214,13 +214,13 @@ describe("Takos Computer immutable source release", () => {
   });
 
   test.each([
-    ["local tag", { localTag: true }, "local tag v2.2.0 already exists"],
-    ["remote tag", { remoteTag: true }, "remote tag v2.2.0 already exists"],
-    ["GitHub tag", { githubTag: true }, "GitHub tag v2.2.0 already exists"],
+    ["local tag", { localTag: true }, "local tag v2.2.2 already exists"],
+    ["remote tag", { remoteTag: true }, "remote tag v2.2.2 already exists"],
+    ["GitHub tag", { githubTag: true }, "GitHub tag v2.2.2 already exists"],
     [
       "GitHub Release",
       { githubRelease: true },
-      "GitHub Release v2.2.0 already exists",
+      "GitHub Release v2.2.2 already exists",
     ],
   ] as const)("%s is never overwritten", (_label, options, error) => {
     const fake = fakeDependencies(options);
