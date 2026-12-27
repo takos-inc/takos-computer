@@ -1,4 +1,7 @@
-import { createSandboxServiceApp } from "@takos-computer/sandbox-service";
+import {
+  createSandboxServiceApp,
+  protectProcessFromSameUidInspection,
+} from "@takos-computer/sandbox-service";
 import worker, { type SandboxSessionContainer } from "./sandbox-host.ts";
 import { constantTimeEqual } from "@takos-computer/common/crypto";
 import type {
@@ -563,6 +566,7 @@ export function formatStartupBanner(config: SimulatorRuntimeConfig): string[] {
 export function startLocalDevSandboxHost(
   options: LocalDevSimulatorOptions & { hostname?: string; port?: number } = {},
 ): LocalDevSandboxHost & { server: BunServer } {
+  protectProcessFromSameUidInspection();
   const hostname = options.hostname?.trim() || LOCAL_DEV_HOST;
   assertValidBindTokens({
     hostname,

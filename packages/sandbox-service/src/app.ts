@@ -3,6 +3,7 @@ import process from "node:process";
 import { createLogger } from "@takos-computer/common/logger";
 import { ShellManager } from "./shell-manager.ts";
 import { FsManager } from "./fs-manager.ts";
+import { protectProcessFromSameUidInspection } from "./process-privacy.ts";
 
 export type SandboxServiceOptions = {
   port?: number;
@@ -80,6 +81,9 @@ export function startSandboxService(options: SandboxServiceOptions = {}): {
   server: BunServer;
   logger: ReturnType<typeof createLogger>;
 } {
+  // Shell commands run under the image's service UID. Keep same-UID children
+  // from reading the service's MCP credential through procfs.
+  protectProcessFromSameUidInspection();
   const port = options.port ?? parseInt(process.env.PORT ?? "8080", 10);
   const shutdownGraceMs = options.shutdownGraceMs ??
     parseInt(process.env.SHUTDOWN_GRACE_MS ?? "15000", 10);
