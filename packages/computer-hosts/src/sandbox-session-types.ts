@@ -70,3 +70,48 @@ export const PUBLISHED_MCP_SCOPE_PREFIX = "pmcp-";
 export function isPublishedScopedId(id: string): boolean {
   return id.startsWith(PUBLISHED_MCP_SCOPE_PREFIX);
 }
+
+/**
+ * Extract the `pmcp-<hash>` token namespace prefix from a published-MCP scoped
+ * session id (`pmcp-<hash>:<logicalId>`). Returns `null` for non-published or
+ * malformed ids without a namespace separator.
+ */
+export function publishedScopeNamespace(id: string): string | null {
+  if (!isPublishedScopedId(id)) return null;
+  const separator = id.indexOf(":");
+  if (separator <= PUBLISHED_MCP_SCOPE_PREFIX.length) return null;
+  return id.slice(0, separator);
+}
+
+export interface SessionOwnerExpectation {
+  userId: string;
+  spaceId?: string;
+}
+
+export interface DestroySandboxSessionOptions {
+  expectedOwner?: SessionOwnerExpectation;
+}
+
+export const SESSION_OWNER_CONFLICT_MESSAGE =
+  "Session id already exists for a different owner";
+
+export function sessionMatchesExpectedOwner(
+  state: { userId: string; spaceId: string },
+  expectedOwner: SessionOwnerExpectation,
+): boolean {
+  if (state.userId !== expectedOwner.userId) return false;
+  if (
+    expectedOwner.spaceId !== undefined &&
+    state.spaceId !== expectedOwner.spaceId
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function isSessionOwnerConflictError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    error.message.includes(SESSION_OWNER_CONFLICT_MESSAGE)
+  );
+}

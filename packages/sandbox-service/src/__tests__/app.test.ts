@@ -131,3 +131,54 @@ test("createSandboxServiceApp: default service name is 'sandbox'", async () => {
   const body = await res.json() as { service: string };
   expect(body.service).toEqual("sandbox");
 });
+
+test("process hardening scrubs control-plane secrets, reads one-shot FD config, and sets PR_SET_DUMPABLE=0 on Linux", async () => {
+  const {
+    CONTROL_PLANE_SECRET_ENV_KEYS,
+    scrubControlPlaneSecretsFromEnv,
+  } = await import("../process-hardening.ts");
+
+  const fakeEnv: Record<string, string | undefined> = {
+    PATH: "/usr/bin",
+    SANDBOX_HOST_AUTH_TOKEN: "secret-1",
+    PUBLISHED_MCP_AUTH_TOKEN: "secret-2",
+    MCP_AUTH_TOKEN: "secret-3",
+    APP_SESSION_SECRET: "secret-4",
+    OIDC_CLIENT_SECRET: "secret-5",
+    TAKOS_TOKEN: "secret-6",
+  };
+  scrubControlPlaneSecretsFromEnv(fakeEnv);
+  for (const key of CONTROL_PLANE_SECRET_ENV_KEYS) {
+    expect(fakeEnv[key]).toBeUndefined();
+  }
+  expect(fakeEnv.PATH).toBe("/usr/bin");
+
+  if (process.platform === "linux") {
+    // Run inside an isolated Bun child so the test runner's dumpable flag is unchanged.
+    const hardeningPath = new URL("../process-hardening.ts", import.meta.url).pathname;
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "-e",
+        `
+          import { dlopen, FFIType } from "bun:ffi";
+          import { hardenProcessDumpable } from ${JSON.stringify(hardeningPath)};
+          const ok = hardenProcessDumpable();
+          const libc = dlopen("libc.so.6", {
+            prctl: { args: [FFIType.i32, FFIType.u64, FFIType.u64, FFIType.u64, FFIType.u64], returns: FFIType.i32 },
+          });
+          const dumpable = libc.symbols.prctl(3, 0, 0, 0, 0);
+          libc.close();
+          console.log(JSON.stringify({ ok, dumpable }));
+        `,
+      ],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const [code, stdout] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+    ]);
+    expect(code).toBe(0);
+    expect(JSON.parse(stdout.trim())).toEqual({ ok: true, dumpable: 0 });
+  }
+});

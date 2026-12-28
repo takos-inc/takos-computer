@@ -1,11 +1,18 @@
 import { Hono } from "hono";
+import { chmodSync, unlinkSync } from "node:fs";
 import process from "node:process";
 import { createLogger } from "@takos-computer/common/logger";
 import { ShellManager } from "./shell-manager.ts";
 import { FsManager } from "./fs-manager.ts";
+import {
+  hardenProcessDumpable,
+  readEnvConfigFromFd,
+  scrubControlPlaneSecretsFromEnv,
+} from "./process-hardening.ts";
 
 export type SandboxServiceOptions = {
   port?: number;
+  unix?: string;
   shutdownGraceMs?: number;
   serviceName?: string;
   workspaceRoot?: string;
@@ -18,10 +25,17 @@ type BunServer = {
 };
 
 type BunLike = {
-  serve(options: {
-    port: number;
-    fetch: (request: Request) => Response | Promise<Response>;
-  }): BunServer;
+  serve(
+    options:
+      | {
+          port: number;
+          fetch: (request: Request) => Response | Promise<Response>;
+        }
+      | {
+          unix: string;
+          fetch: (request: Request) => Response | Promise<Response>;
+        },
+  ): BunServer;
 };
 
 function bunLike(): BunLike {
@@ -80,20 +94,69 @@ export function startSandboxService(options: SandboxServiceOptions = {}): {
   server: BunServer;
   logger: ReturnType<typeof createLogger>;
 } {
+  const fdConfig = readEnvConfigFromFd("SANDBOX_CONFIG_FD");
+  if (fdConfig?.TAKOS_API_URL) {
+    process.env.TAKOS_API_URL = fdConfig.TAKOS_API_URL;
+  }
+  if (fdConfig?.TAKOS_SPACE_ID) {
+    process.env.TAKOS_SPACE_ID = fdConfig.TAKOS_SPACE_ID;
+  }
+
+  const effectiveMcpAuthToken = options.mcpAuthToken === null
+    ? null
+    : options.mcpAuthToken ??
+      fdConfig?.MCP_AUTH_TOKEN ??
+      process.env.MCP_AUTH_TOKEN ??
+      undefined;
+  const effectiveWorkspaceRoot = options.workspaceRoot ??
+    fdConfig?.SANDBOX_WORKSPACE_ROOT ??
+    process.env.SANDBOX_WORKSPACE_ROOT ??
+    undefined;
+  const unix = options.unix ??
+    fdConfig?.SANDBOX_UNIX_SOCKET ??
+    process.env.SANDBOX_UNIX_SOCKET ??
+    undefined;
+
+  // Drop secrets from process.env and mark non-dumpable before spawning any
+  // shell_exec children so same-UID commands cannot inspect /proc/self/environ.
+  scrubControlPlaneSecretsFromEnv();
+  hardenProcessDumpable();
+
   const port = options.port ?? parseInt(process.env.PORT ?? "8080", 10);
   const shutdownGraceMs = options.shutdownGraceMs ??
     parseInt(process.env.SHUTDOWN_GRACE_MS ?? "15000", 10);
-  const { app, logger } = createSandboxServiceApp(options);
-
-  const server = bunLike().serve({
-    port,
-    fetch: (request) => app.fetch(request),
+  const { app, logger } = createSandboxServiceApp({
+    ...options,
+    workspaceRoot: effectiveWorkspaceRoot,
+    mcpAuthToken: effectiveMcpAuthToken,
   });
-  logger.info(`[sandbox] Listening on port ${port}`);
+
+  const server = unix
+    ? bunLike().serve({
+        unix,
+        fetch: (request) => app.fetch(request),
+      })
+    : bunLike().serve({
+        port,
+        fetch: (request) => app.fetch(request),
+      });
+  if (unix) {
+    chmodSync(unix, 0o660);
+    logger.info(`[sandbox] Listening on unix socket ${unix}`);
+  } else {
+    logger.info(`[sandbox] Listening on port ${port}`);
+  }
 
   async function shutdown(signal: string): Promise<void> {
     logger.info(`[sandbox] Received ${signal}, shutting down`);
     server.stop(false);
+    if (unix) {
+      try {
+        unlinkSync(unix);
+      } catch {
+        // Already removed.
+      }
+    }
     logger.info("[sandbox] Server closed");
     process.exit(0);
   }

@@ -506,5 +506,180 @@ async function callSessionMcp(
   const body = await response.json() as {
     result: { content: Array<{ text: string }> };
   };
+  expect(body.result.content[0].text).toBeDefined();
   return JSON.parse(body.result.content[0].text) as Record<string, unknown>;
 }
+
+test("LocalSandboxSession blocks concurrent cross-tenant takeover and enforces expectedOwner on destroy", async () => {
+  const workspaceRoot = await makeTempDir({ prefix: "computer-local-toctou-" });
+  try {
+    const host = createLocalDevSandboxHost({
+      workspaceRoot,
+      hostAuthToken: HOST_AUTH_TOKEN,
+    });
+    const sessionId = "raced-local-session";
+    const createFor = (userId: string, spaceId: string) =>
+      host.fetch(
+        new Request("http://local/create", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${HOST_AUTH_TOKEN}`,
+          },
+          body: JSON.stringify({ sessionId, userId, spaceId }),
+        }),
+      );
+
+    // Concurrent createSession calls race across async mkdir(); exactly one
+    // wins and the other gets 409 without overwriting proxyToken or state.
+    const [resA, resB] = await Promise.all([
+      createFor("user-a", "space-a"),
+      createFor("user-b", "space-b"),
+    ]);
+    expect([resA.status, resB.status].sort()).toEqual([201, 409]);
+
+    const winner = resA.status === 201 ? "user-a" : "user-b";
+    const winnerSpace = resA.status === 201 ? "space-a" : "space-b";
+    const loser = resA.status === 201 ? "user-b" : "user-a";
+    const loserSpace = resA.status === 201 ? "space-b" : "space-a";
+    const winnerBody = await (resA.status === 201 ? resA : resB).json() as {
+      proxyToken: string;
+    };
+
+    const stub = host.sandboxContainer.get(
+      host.sandboxContainer.idFromName(sessionId),
+    );
+    expect(await stub.getSessionState()).toMatchObject({
+      userId: winner,
+      spaceId: winnerSpace,
+      status: "active",
+    });
+    expect(await stub.verifyProxyToken(winnerBody.proxyToken)).toMatchObject({
+      userId: winner,
+      spaceId: winnerSpace,
+    });
+
+    // Direct stub createSession and destroySession reject foreign owner.
+    await expect(
+      stub.createSession({ sessionId, userId: loser, spaceId: loserSpace }),
+    ).rejects.toThrow("different owner");
+    await expect(
+      stub.destroySession({
+        expectedOwner: { userId: loser, spaceId: loserSpace },
+      }),
+    ).rejects.toThrow("different owner");
+    expect((await stub.getSessionState())?.status).toBe("active");
+
+    // Matching owner can destroy cleanly.
+    await stub.destroySession({
+      expectedOwner: { userId: winner, spaceId: winnerSpace },
+    });
+    expect((await stub.getSessionState())?.status).toBe("stopped");
+  } finally {
+    await remove(workspaceRoot, { recursive: true });
+  }
+});
+
+test("LocalSandboxSession delegates to privilege-separated sandbox broker with per-session token", async () => {
+  const workspaceRoot = await makeTempDir({ prefix: "computer-broker-test-" });
+  const brokerSocket = `${workspaceRoot}/broker.sock`;
+  const sessionSocket = `${workspaceRoot}/session.sock`;
+  const brokerCalls: Array<{ path: string; body: Record<string, unknown> }> = [];
+  const forwardedAuthHeaders: Array<string | null> = [];
+  let sessionServer: ReturnType<typeof Bun.serve> | undefined;
+  let brokerServer: ReturnType<typeof Bun.serve> | undefined;
+  try {
+    sessionServer = Bun.serve({
+      unix: sessionSocket,
+      fetch(request) {
+        forwardedAuthHeaders.push(request.headers.get("Authorization"));
+        return Response.json({
+          jsonrpc: "2.0",
+          id: 1,
+          result: { content: [{ type: "text", text: JSON.stringify({ isolated: true }) }] },
+        });
+      },
+    });
+    brokerServer = Bun.serve({
+      unix: brokerSocket,
+      async fetch(request) {
+        const path = new URL(request.url).pathname;
+        const body = await request.json() as Record<string, unknown>;
+        brokerCalls.push({ path, body });
+        if (path === "/ensure-session") {
+          return Response.json({ ok: true, socketPath: sessionSocket });
+        }
+        if (path === "/destroy-session") {
+          return Response.json({ ok: true });
+        }
+        return Response.json({ error: "not found" }, { status: 404 });
+      },
+    });
+
+    const host = createLocalDevSandboxHost({
+      workspaceRoot,
+      sandboxBrokerSocket: brokerSocket,
+      hostAuthToken: HOST_AUTH_TOKEN,
+      publishedMcpAuthToken: PUBLISHED_MCP_AUTH_TOKEN,
+      mcpAuthToken: MCP_AUTH_TOKEN,
+    });
+
+    const createRes = await host.fetch(
+      new Request("http://local/create", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${HOST_AUTH_TOKEN}`,
+        },
+        body: JSON.stringify({
+          sessionId: "brokered-1",
+          spaceId: "space-1",
+          userId: "user-1",
+        }),
+      }),
+    );
+    expect(createRes.status).toBe(201);
+    const { proxyToken } = await createRes.json() as { proxyToken: string };
+    expect(brokerCalls).toHaveLength(1);
+    expect(brokerCalls[0]!.path).toBe("/ensure-session");
+    const sessionMcpToken = String(brokerCalls[0]!.body.mcpAuthToken ?? "");
+    expect(sessionMcpToken.length).toBeGreaterThanOrEqual(32);
+    // Per-session sandbox token must never reuse any control-plane token.
+    expect(sessionMcpToken).not.toBe(MCP_AUTH_TOKEN);
+    expect(sessionMcpToken).not.toBe(HOST_AUTH_TOKEN);
+    expect(sessionMcpToken).not.toBe(PUBLISHED_MCP_AUTH_TOKEN);
+
+    const mcpRes = await host.fetch(
+      new Request("http://local/session/brokered-1/mcp", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${proxyToken}`,
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/list",
+        }),
+      }),
+    );
+    expect(mcpRes.status).toBe(200);
+    expect(forwardedAuthHeaders).toEqual([`Bearer ${sessionMcpToken}`]);
+
+    const destroyRes = await host.fetch(
+      new Request("http://local/session/brokered-1", {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${HOST_AUTH_TOKEN}` },
+      }),
+    );
+    expect(destroyRes.status).toBe(200);
+    expect(brokerCalls.map((c) => c.path)).toEqual([
+      "/ensure-session",
+      "/destroy-session",
+    ]);
+  } finally {
+    brokerServer?.stop(true);
+    sessionServer?.stop(true);
+    await remove(workspaceRoot, { recursive: true });
+  }
+});

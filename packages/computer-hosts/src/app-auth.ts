@@ -69,6 +69,89 @@ function appBaseUrl(request: Request, env: AppRuntimeEnv): string {
   return `${url.protocol}//${url.host}`;
 }
 
+const SAFE_CSRF_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+export function canonicalAppOrigin(
+  request: Request,
+  env: AppRuntimeEnv,
+): string {
+  const configured = envValue(env, "BASE_URL");
+  if (configured) {
+    try {
+      return new URL(configured).origin;
+    } catch {
+      // Fall back to request URL origin when BASE_URL is malformed.
+    }
+  }
+  return new URL(request.url).origin;
+}
+
+/**
+ * Enforce exact same-origin / Fetch-Metadata CSRF protection on state-changing
+ * requests under `/gui/*`. SameSite=Lax and SameSite=Strict cookies are still
+ * attached by browsers on same-site cross-origin CORS-simple POST requests
+ * (for example from a sibling `*.workers.dev` or sibling subdomain), so
+ * cookie-authenticated GUI mutations and logout must verify exact origin or
+ * `Sec-Fetch-Site: same-origin`.
+ */
+export function enforceGuiSameOriginMutation(
+  request: Request,
+  env: AppRuntimeEnv,
+  options: {
+    isTrustedRouted?: boolean;
+    hasProgrammaticAuth?: boolean;
+    requireOriginWithoutCookie?: boolean;
+  } = {},
+): Response | null {
+  const method = request.method.toUpperCase();
+  if (SAFE_CSRF_METHODS.has(method)) return null;
+
+  if (options.isTrustedRouted) return null;
+
+  const rawFetchSite = request.headers.get("Sec-Fetch-Site");
+  const fetchSite = rawFetchSite?.trim().toLowerCase() ?? null;
+  const rawOrigin = request.headers.get("Origin");
+  const origin = rawOrigin?.trim() ?? null;
+  const expectedOrigin = canonicalAppOrigin(request, env);
+
+  if (
+    fetchSite !== null &&
+    fetchSite !== "same-origin" &&
+    fetchSite !== "none"
+  ) {
+    return Response.json(
+      { error: "Cross-origin request forbidden" },
+      { status: 403 },
+    );
+  }
+  if (origin !== null && origin !== expectedOrigin) {
+    return Response.json(
+      { error: "Cross-origin request forbidden" },
+      { status: 403 },
+    );
+  }
+
+  if (options.hasProgrammaticAuth && !options.requireOriginWithoutCookie) {
+    return null;
+  }
+
+  const hasCookie = Boolean(request.headers.get("Cookie")?.trim());
+  if (!hasCookie && !options.requireOriginWithoutCookie) {
+    return null;
+  }
+
+  const hasMatchingOrigin = origin !== null && origin === expectedOrigin;
+  const hasSameOriginFetchSite = fetchSite === "same-origin";
+  if (!hasMatchingOrigin && !hasSameOriginFetchSite) {
+    return Response.json(
+      { error: "Cross-origin request forbidden" },
+      { status: 403 },
+    );
+  }
+
+  return null;
+}
+
 function authConfig(env: AppRuntimeEnv): OidcConfig {
   const issuer = envValue(env, "OIDC_ISSUER_URL");
   return {
@@ -664,6 +747,10 @@ export function registerGuiAuthRoutes(
   });
 
   app.post(`${DEFAULT_AUTH_PATH}/logout`, (c) => {
+    const csrfError = enforceGuiSameOriginMutation(c.req.raw, c.env, {
+      requireOriginWithoutCookie: true,
+    });
+    if (csrfError) return csrfError;
     return Response.json({ success: true }, {
       headers: {
         "Set-Cookie": clearCookie(c.req.raw, SESSION_COOKIE, "/gui"),

@@ -22,6 +22,21 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/**
+ * Verify that a request carries an `application/json` media type (ignoring
+ * case and optional parameters such as `; charset=utf-8`). Rejecting
+ * non-JSON media types such as `text/plain` prevents CORS-simple cross-origin
+ * POST requests from reaching JSON-RPC or JSON mutation handlers without a
+ * preflight.
+ */
+export function isJsonContentType(
+  contentType: string | null | undefined,
+): boolean {
+  if (!contentType) return false;
+  const mediaType = contentType.split(";", 1)[0]?.trim().toLowerCase();
+  return mediaType === "application/json";
+}
+
 export function jsonRpcResponse(id: unknown, result: unknown): Response {
   return Response.json({ jsonrpc: "2.0", id: id ?? null, result });
 }
@@ -174,6 +189,13 @@ export function createMcpEnvelope<TContext>(
 
     const denied = await authorize(request);
     if (denied) return denied;
+
+    if (!isJsonContentType(request.headers.get("Content-Type"))) {
+      return Response.json(
+        { error: "Content-Type must be application/json" },
+        { status: 415 },
+      );
+    }
 
     const bodyText = await readBodyTextBounded(request, MAX_MCP_BODY_BYTES);
     if (bodyText === null) {

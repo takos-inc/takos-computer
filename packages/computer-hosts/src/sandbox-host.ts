@@ -11,6 +11,7 @@
 
 import { type Context, Hono } from "hono";
 import {
+  isJsonContentType,
   MAX_MCP_BODY_BYTES,
   mcpMethodNotAllowed,
   mcpOptionsPreflight,
@@ -31,6 +32,7 @@ import {
   authError,
   authorizeGuiApp,
   authorizeSessionAccess,
+  enforceGuiSameOriginCsrf,
   guiSessionOwnsSandbox,
   resolveHostAdminScope,
   resolvePublishedMcpAuthToken,
@@ -45,6 +47,7 @@ import {
   unindexSession,
 } from "./session-index.ts";
 import {
+  publishedQuotaPrincipal,
   releaseSessionQuota,
   reserveSessionQuota,
   userQuotaPrincipal,
@@ -52,7 +55,9 @@ import {
 import {
   assertSandboxSessionId,
   isPublishedScopedId,
+  isSessionOwnerConflictError,
   PUBLISHED_MCP_SCOPE_PREFIX,
+  publishedScopeNamespace,
   type CreateSandboxSessionPayload,
   type SandboxHostEnv,
 } from "./sandbox-session-types.ts";
@@ -276,6 +281,11 @@ for (const [path, base64] of Object.entries(webAppIcons)) {
       },
     }));
 }
+app.use("/gui/*", async (c, next) => {
+  const csrfError = enforceGuiSameOriginCsrf(c);
+  if (csrfError) return csrfError;
+  await next();
+});
 registerGuiAuthRoutes(app);
 app.get("/gui", serveGuiApp);
 app.get("/gui/", serveGuiApp);
@@ -330,6 +340,10 @@ async function createSession(c: AppContext): Promise<Response> {
     !guiSessionCanCreateSandbox(c.env, scope.guiSession)
   ) {
     return c.json({ error: "App membership is required to create a sandbox" }, 403);
+  }
+
+  if (!isJsonContentType(c.req.header("Content-Type"))) {
+    return c.json({ error: "Content-Type must be application/json" }, 415);
   }
 
   const body = await readRequestTextWithLimit(
@@ -439,21 +453,36 @@ async function createSession(c: AppContext): Promise<Response> {
     const hadLiveSession = Boolean(
       existing && existing.status !== "stopped",
     );
+    let createdFreshSession = false;
     try {
       const result = await stub.createSession({ sessionId, spaceId, userId });
+      createdFreshSession = !hadLiveSession && !result.reused;
       const state = await stub.getSessionState();
       if (state) {
         await indexSession(kv, state);
       }
       return c.json(result, 201);
     } catch (createError) {
+      if (isSessionOwnerConflictError(createError)) {
+        if (reservation.created) {
+          await releaseSessionQuota(c.env, principal, sessionId).catch(
+            () => {},
+          );
+        }
+        return c.json(
+          { error: "Session id is owned by another principal" },
+          409,
+        );
+      }
       // A fresh create is visible only after the derived KV index is written.
-      // If either step fails, stop it and release the atomic reservation. A
-      // pre-existing live session is left intact so a transient index failure
-      // cannot destroy a caller's running workspace.
-      if (!hadLiveSession) {
+      // If indexing fails after creating a new session, stop only the caller's
+      // owned session and release the atomic reservation. A pre-existing live
+      // session (or a create that failed before succeeding) is never torn down.
+      if (createdFreshSession) {
         try {
-          await stub.destroySession();
+          await stub.destroySession({
+            expectedOwner: { userId, spaceId },
+          });
           await unindexSession(kv, { userId, sessionId });
           await releaseSessionQuota(c.env, principal, sessionId);
         } catch {
@@ -461,6 +490,8 @@ async function createSession(c: AppContext): Promise<Response> {
           // admitted idempotently and can either finish indexing a live
           // session or replace the stopped tombstone.
         }
+      } else if (!hadLiveSession && reservation.created) {
+        await releaseSessionQuota(c.env, principal, sessionId).catch(() => {});
       }
       throw createError;
     }
@@ -503,15 +534,25 @@ async function destroySession(c: AppContext): Promise<Response> {
     if (!kv) {
       return c.json({ error: "SESSION_INDEX is not configured" }, 503);
     }
-    await stub.destroySession();
-    await indexSession(kv, { ...state, status: "stopped" });
+    await stub.destroySession({
+      expectedOwner: { userId: state.userId, spaceId: state.spaceId },
+    });
+    // Preserve the route's addressed `sessionId` (which is the `pmcp-*` scoped
+    // id for published-MCP sessions, while `state.sessionId` inside the DO is
+    // the logical id) so the stopped tombstone targets the exact KV key that
+    // `unindexSession` removes and never clobbers a GUI user's un-scoped entry.
+    await indexSession(kv, { ...state, sessionId, status: "stopped" });
     await unindexSession(kv, {
       userId: state.userId,
       sessionId,
     });
+    const publishedNamespace = publishedScopeNamespace(sessionId);
+    const quotaPrincipal = publishedNamespace
+      ? publishedQuotaPrincipal(publishedNamespace)
+      : userQuotaPrincipal(state.userId);
     await releaseSessionQuota(
       c.env,
-      userQuotaPrincipal(state.userId),
+      quotaPrincipal,
       sessionId,
     );
     return c.json({ ok: true });
@@ -547,6 +588,10 @@ async function forwardMcp(c: AppContext): Promise<Response> {
 
     if (c.req.raw.method !== "POST") {
       return mcpMethodNotAllowed();
+    }
+
+    if (!isJsonContentType(c.req.header("Content-Type"))) {
+      return c.json({ error: "Content-Type must be application/json" }, 415);
     }
 
     const mcpAuthToken = resolveContainerMcpAuthToken(c.env);
