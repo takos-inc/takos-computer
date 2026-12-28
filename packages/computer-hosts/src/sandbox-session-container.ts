@@ -10,11 +10,14 @@ import { HostContainerRuntime } from "./container-runtime.ts";
 import { generateProxyToken } from "./proxy-token.ts";
 import { constantTimeEqual } from "@takos-computer/common/crypto";
 import type { DurableObjectStub } from "./cf-types.ts";
-import type {
-  CreateSandboxSessionPayload,
-  SandboxHostEnv,
-  SandboxSessionState,
-  SandboxSessionTokenInfo,
+import {
+  type CreateSandboxSessionPayload,
+  type DestroySandboxSessionOptions,
+  type SandboxHostEnv,
+  type SandboxSessionState,
+  type SandboxSessionTokenInfo,
+  SESSION_OWNER_CONFLICT_MESSAGE,
+  sessionMatchesExpectedOwner,
 } from "./sandbox-session-types.ts";
 
 const PROXY_TOKENS_STORAGE_KEY = "proxyTokens";
@@ -146,7 +149,7 @@ export class SandboxSessionContainer
       if (ownerChanged) {
         // A stopped tombstone also belongs to its original owner, who may
         // still need to retry index/quota cleanup or recreate this session.
-        throw new Error("Session id already exists for a different owner");
+        throw new Error(SESSION_OWNER_CONFLICT_MESSAGE);
       }
       if (existing.status !== "stopped") {
         // Same owner, still live: reuse the running container + existing token
@@ -184,12 +187,21 @@ export class SandboxSessionContainer
       status: "starting",
       createdAt: new Date().toISOString(),
     };
-    await this.persistProxyTokens(tokenMap);
-    await this.persistSessionState(sessionState);
-    this.applyContainerEnv();
+    // Claim in-memory ownership synchronously before awaiting storage writes so
+    // concurrent createSession calls on the same DO cannot race past ownerChanged.
+    this.cachedTokens = new Map(Object.entries(tokenMap));
+    this.sessionState = sessionState;
+    this.proxyTokensLoaded = true;
+    this.sessionStateLoaded = true;
 
     try {
+      await this.persistProxyTokens(tokenMap);
+      await this.persistSessionState(sessionState);
+      this.applyContainerEnv();
       await this.startAndWaitForPorts([8080]);
+      if (this.sessionState !== sessionState) {
+        throw new Error("Session was modified during startup");
+      }
       const activeState: SandboxSessionState = {
         ...sessionState,
         status: "active",
@@ -197,7 +209,9 @@ export class SandboxSessionContainer
       await this.persistSessionState(activeState);
       return { ok: true, proxyToken };
     } catch (error) {
-      await Promise.allSettled([this.clearPersistedSession(), this.destroy()]);
+      if (this.sessionState === sessionState) {
+        await Promise.allSettled([this.clearPersistedSession(), this.destroy()]);
+      }
       throw error;
     }
   }
@@ -218,8 +232,17 @@ export class SandboxSessionContainer
     return this.sessionState;
   }
 
-  async destroySession(): Promise<void> {
+  async destroySession(
+    options?: DestroySandboxSessionOptions,
+  ): Promise<void> {
     await this.ensureSessionStateLoaded();
+    if (
+      this.sessionState &&
+      options?.expectedOwner &&
+      !sessionMatchesExpectedOwner(this.sessionState, options.expectedOwner)
+    ) {
+      throw new Error(SESSION_OWNER_CONFLICT_MESSAGE);
+    }
     if (this.sessionState) {
       await this.persistSessionState({
         ...this.sessionState,

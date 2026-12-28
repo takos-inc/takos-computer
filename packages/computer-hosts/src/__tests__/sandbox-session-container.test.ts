@@ -341,3 +341,62 @@ test("forwardToContainer does not restart an already-healthy container", async (
 
   expect(container.startPorts.length).toEqual(startsBefore);
 });
+
+test("destroySession enforces expectedOwner and refuses cross-tenant teardown", async () => {
+  const ctx: HostContainerContext = { storage: new MemoryStorage() };
+  const container = new TestSandboxSessionContainer(ctx, createEnv());
+  await container.createSession(createPayload({ userId: "owner-a", spaceId: "space-a" }));
+
+  await expect(
+    container.destroySession({
+      expectedOwner: { userId: "owner-b", spaceId: "space-a" },
+    }),
+  ).rejects.toThrow("different owner");
+  await expect(
+    container.destroySession({
+      expectedOwner: { userId: "owner-a", spaceId: "space-b" },
+    }),
+  ).rejects.toThrow("different owner");
+  expect(container.destroyCalls).toBe(0);
+  expect(await container.getSessionState()).toMatchObject({
+    userId: "owner-a",
+    spaceId: "space-a",
+    status: "active",
+  });
+
+  // Positive control: matching expectedOwner tears the session down cleanly.
+  await container.destroySession({
+    expectedOwner: { userId: "owner-a", spaceId: "space-a" },
+  });
+  expect(container.destroyCalls).toBe(1);
+  expect((await container.getSessionState())?.status).toBe("stopped");
+});
+
+test("concurrent createSession calls for different owners never let the loser overwrite or destroy the winner", async () => {
+  const ctx: HostContainerContext = { storage: new MemoryStorage() };
+  let releaseStart!: () => void;
+  const startGate = new Promise<void>((resolve) => {
+    releaseStart = resolve;
+  });
+
+  class DelayedStartContainer extends TestSandboxSessionContainer {
+    override async startAndWaitForPorts(ports?: number | number[]): Promise<void> {
+      await startGate;
+      await super.startAndWaitForPorts(ports);
+    }
+  }
+
+  const container = new DelayedStartContainer(ctx, createEnv());
+  const first = container.createSession(createPayload({ userId: "owner-a", spaceId: "space-a" }));
+  const second = container.createSession(createPayload({ userId: "owner-b", spaceId: "space-b" }));
+  await expect(second).rejects.toThrow("different owner");
+  releaseStart();
+  const created = await first;
+  expect(created.ok).toBe(true);
+  expect(container.destroyCalls).toBe(0);
+  expect(await container.getSessionState()).toMatchObject({
+    userId: "owner-a",
+    spaceId: "space-a",
+    status: "active",
+  });
+});

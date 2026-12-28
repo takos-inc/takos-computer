@@ -134,3 +134,44 @@ test("MCP shell nonzero exit remains a successful tool result", async () => {
   expect(body.result?.isError).toBeUndefined();
   expect(result.exit_code).toEqual(7);
 });
+
+test("MCP endpoint rejects non-JSON Content-Type (text/plain CSRF vector) with 415", async () => {
+  const handler = createMcpRequestHandler(
+    { shell: new ShellManager(process.cwd()), fs: new FsManager(process.cwd()) },
+    MCP_AUTH_TOKEN,
+  );
+
+  const rejected = await handler(
+    new Request("http://localhost/mcp", {
+      method: "POST",
+      headers: {
+        "Content-Type": "text/plain",
+        Authorization: `Bearer ${MCP_AUTH_TOKEN}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        method: "tools/call",
+        params: { name: "shell_exec", arguments: { command: "echo pwned" } },
+        id: 5,
+      }),
+    }),
+  );
+  expect(rejected.status).toBe(415);
+
+  // Positive control: application/json with charset parameter succeeds.
+  const accepted = await handler(
+    new Request("http://localhost/mcp", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        Authorization: `Bearer ${MCP_AUTH_TOKEN}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        method: "tools/list",
+        id: 6,
+      }),
+    }),
+  );
+  expect(accepted.status).toBe(200);
+});
