@@ -14,6 +14,21 @@ import type {
 } from "./cf-types.ts";
 import { generateProxyToken } from "./proxy-token.ts";
 import { mkdir } from "node:fs/promises";
+import {
+  closeSync,
+  constants as fsConstants,
+  existsSync,
+  fsyncSync,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
 import process from "node:process";
 import {
   type CreateSandboxSessionPayload,
@@ -21,6 +36,7 @@ import {
   type SandboxHostEnv,
   type SandboxSessionState,
   type SandboxSessionTokenInfo,
+  SandboxHostBusyError,
   SESSION_OWNER_CONFLICT_MESSAGE,
   sessionMatchesExpectedOwner,
 } from "./sandbox-session-types.ts";
@@ -60,6 +76,145 @@ function bridgeLocalQuotaNamespace(
 const DEFAULT_LOCAL_PORT = 8788;
 export const LOCAL_DEV_HOST = "127.0.0.1";
 const DEFAULT_LOCAL_WORKSPACE_ROOT = ".takos-computer-local/workspaces";
+const OWNER_METADATA_DIR = ".takos-host-meta";
+type LocalOwnerRecord = SandboxSessionState & { runId: string };
+
+/** This directory is provisioned for takos-host (0700) by the Docker entrypoint. */
+class LocalSessionOwnerStore {
+  private readonly directory: string;
+
+  constructor(private readonly workspaceRoot: string) {
+    this.directory = join(workspaceRoot, OWNER_METADATA_DIR);
+  }
+
+  private ensureDirectory(): void {
+    mkdirSync(this.workspaceRoot, { recursive: true });
+    if (!existsSync(this.directory)) {
+      mkdirSync(this.directory, { mode: 0o700 });
+    }
+    const stat = lstatSync(this.directory);
+    if (!stat.isDirectory() || stat.uid !== process.getuid?.() ||
+      (stat.mode & 0o077) !== 0) {
+      throw new Error("Unsafe sandbox owner metadata directory");
+    }
+  }
+
+  private path(segment: string): string {
+    return join(this.directory, `${segment}.json`);
+  }
+
+  private workspaceExists(segment: string): boolean {
+    try {
+      lstatSync(join(this.workspaceRoot, segment));
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw error;
+    }
+  }
+
+  private read(segment: string, name: string): LocalOwnerRecord | null {
+    this.ensureDirectory();
+    let fd: number;
+    try {
+      fd = openSync(this.path(segment), fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    }
+    try {
+      const stat = fstatSync(fd);
+      if (!stat.isFile() || stat.uid !== process.getuid?.() ||
+        (stat.mode & 0o077) !== 0) {
+        throw new Error("Unsafe sandbox owner metadata record");
+      }
+      const value = JSON.parse(readFileSync(fd, "utf8")) as Partial<SandboxSessionState> & {
+        version?: number;
+        name?: string;
+        runId?: string;
+      };
+      if (value.version !== 1 || value.name !== name ||
+        sessionWorkspaceSegment(value.name) !== segment ||
+        typeof value.sessionId !== "string" || !value.sessionId ||
+        typeof value.userId !== "string" || !value.userId ||
+        typeof value.spaceId !== "string" ||
+        typeof value.createdAt !== "string" ||
+        typeof value.runId !== "string" || !value.runId ||
+        !["starting", "active", "stopped"].includes(value.status ?? "")) {
+        throw new Error("Invalid sandbox owner metadata record");
+      }
+      return value as LocalOwnerRecord;
+    } finally {
+      closeSync(fd);
+    }
+  }
+
+  load(segment: string, name: string): LocalOwnerRecord | null {
+    const state = this.read(segment, name);
+    if (!state && this.workspaceExists(segment)) {
+      // Old or damaged workspaces are retained for operator recovery, never
+      // silently handed to a new principal or chowned by the broker.
+      throw new Error("Existing sandbox workspace has no owner metadata");
+    }
+    if (!state || state.status === "stopped") return state;
+    // A newly started local host has no live session/token from the old host.
+    const stopped = { ...state, status: "stopped" as const };
+    this.save(segment, name, stopped);
+    return stopped;
+  }
+
+  claim(segment: string, name: string, state: LocalOwnerRecord): void {
+    this.ensureDirectory();
+    if (this.read(segment, name)) throw new Error("Sandbox owner already recorded");
+    if (this.workspaceExists(segment)) {
+      throw new Error("Existing sandbox workspace has no owner metadata");
+    }
+    const fd = openSync(
+      this.path(segment),
+      fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | fsConstants.O_NOFOLLOW,
+      0o600,
+    );
+    try {
+      writeFileSync(fd, JSON.stringify({ version: 1, name, ...state }));
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    this.syncDirectory();
+  }
+
+  save(segment: string, name: string, state: LocalOwnerRecord): void {
+    const current = this.read(segment, name);
+    if (!current || current.sessionId !== state.sessionId ||
+      current.userId !== state.userId || current.spaceId !== state.spaceId) {
+      throw new Error(SESSION_OWNER_CONFLICT_MESSAGE);
+    }
+    const temporary = join(this.directory, `${segment}.${crypto.randomUUID()}.tmp`);
+    const fd = openSync(
+      temporary,
+      fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | fsConstants.O_NOFOLLOW,
+      0o600,
+    );
+    try {
+      writeFileSync(fd, JSON.stringify({ version: 1, name, ...state }));
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    try {
+      renameSync(temporary, this.path(segment));
+      this.syncDirectory();
+    } catch (error) {
+      try { unlinkSync(temporary); } catch { /* preserve the original error */ }
+      throw error;
+    }
+  }
+
+  private syncDirectory(): void {
+    const fd = openSync(this.directory, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY);
+    try { fsyncSync(fd); } finally { closeSync(fd); }
+  }
+}
 
 export const LOCAL_DEV_DEFAULTS = {
   hostAuthToken: "local-host-token",
@@ -174,6 +329,9 @@ async function callSandboxBroker<T>(
   } as UnixRequestInit);
   const body = await response.json().catch(() => ({})) as Record<string, unknown>;
   if (!response.ok) {
+    if (response.status === 409 && body.code === "HOST_BUSY") {
+      throw new SandboxHostBusyError();
+    }
     throw new Error(
       typeof body.error === "string"
         ? body.error
@@ -195,15 +353,26 @@ class LocalSandboxSession {
   private pendingCreate:
     | Promise<{ ok: true; proxyToken: string; reused?: boolean }>
     | null = null;
+  private runId: string | null = null;
 
   constructor(
     id: DurableObjectId,
     private readonly env: SandboxHostEnv,
     private readonly workspaceRoot: string,
+    private readonly ownerStore: LocalSessionOwnerStore,
     private readonly sandboxBrokerSocket?: string,
   ) {
     this.id = id;
     this.name = id.toString();
+    const recorded = ownerStore.load(this.workspaceSegment(), this.name);
+    this.state = recorded && {
+      sessionId: recorded.sessionId,
+      spaceId: recorded.spaceId,
+      userId: recorded.userId,
+      status: recorded.status,
+      createdAt: recorded.createdAt,
+    };
+    this.runId = recorded?.runId ?? null;
   }
 
   fetch(): Promise<Response> {
@@ -219,10 +388,18 @@ class LocalSandboxSession {
     return sessionWorkspaceSegment(this.id.name ?? this.id.toString());
   }
 
+  private sessionStopped(): boolean {
+    return this.state?.status === "stopped";
+  }
+
   private async ensureRemoteSandbox(
-    spaceId: string,
+    expected: SandboxSessionState,
+    runId: string,
     existingToken?: string,
   ): Promise<{ socketPath: string; mcpAuthToken: string }> {
+    if (this.state !== expected || this.runId !== runId || this.sessionStopped()) {
+      throw new Error("Session was modified during startup");
+    }
     const brokerSocket = this.sandboxBrokerSocket!;
     const mcpAuthToken = existingToken ?? generateProxyToken();
     const res = await callSandboxBroker<{ ok: true; socketPath: string }>(
@@ -230,12 +407,25 @@ class LocalSandboxSession {
       "/ensure-session",
       {
         segment: this.workspaceSegment(),
+        principalId: JSON.stringify([expected.spaceId, expected.userId]),
+        runId,
         mcpAuthToken,
         takosApiUrl: this.env.TAKOS_API_URL,
-        takosSpaceId: spaceId,
+        takosSpaceId: expected.spaceId,
       },
     );
     return { socketPath: res.socketPath, mcpAuthToken };
+  }
+
+  private async destroyRemoteSandbox(
+    state: SandboxSessionState,
+    runId: string,
+  ): Promise<void> {
+    await callSandboxBroker(this.sandboxBrokerSocket!, "/destroy-session", {
+      segment: this.workspaceSegment(),
+      principalId: JSON.stringify([state.spaceId, state.userId]),
+      runId,
+    });
   }
 
   async createSession(
@@ -243,7 +433,7 @@ class LocalSandboxSession {
     options: { force?: boolean } = {},
   ): Promise<{ ok: true; proxyToken: string; reused?: boolean }> {
     const existing = this.state;
-    if (existing && !options.force) {
+    if (existing) {
       const ownerChanged = existing.userId !== payload.userId ||
         existing.spaceId !== payload.spaceId;
       if (ownerChanged) {
@@ -251,7 +441,7 @@ class LocalSandboxSession {
         // stopped tombstones onto a different owner.
         throw new Error(SESSION_OWNER_CONFLICT_MESSAGE);
       }
-      if (existing.status !== "stopped") {
+      if (existing.status !== "stopped" && !options.force) {
         if (this.pendingCreate) {
           const started = await this.pendingCreate;
           return { ok: true, proxyToken: started.proxyToken, reused: true };
@@ -264,13 +454,6 @@ class LocalSandboxSession {
       }
     }
 
-    if (existing && options.force && this.sandboxBrokerSocket) {
-      await callSandboxBroker(this.sandboxBrokerSocket, "/destroy-session", {
-        segment: this.workspaceSegment(),
-      }).catch(() => {});
-      this.remoteSandbox = null;
-    }
-
     // Claim ownership synchronously before any await (mkdir / broker RPC) so
     // concurrent createSession calls for the same sessionId cannot race past
     // the ownerChanged guard above.
@@ -278,9 +461,14 @@ class LocalSandboxSession {
     const startingState: SandboxSessionState = {
       ...payload,
       status: "starting",
-      createdAt: new Date().toISOString(),
+      createdAt: existing?.createdAt ?? new Date().toISOString(),
     };
+    const runId = crypto.randomUUID();
+    const startingRecord = { ...startingState, runId };
+    if (existing) this.ownerStore.save(this.workspaceSegment(), this.name, startingRecord);
+    else this.ownerStore.claim(this.workspaceSegment(), this.name, startingRecord);
     this.state = startingState;
+    this.runId = runId;
     this.proxyToken = proxyToken;
     this.sandboxApp = null;
     this.remoteSandbox = null;
@@ -290,13 +478,11 @@ class LocalSandboxSession {
     > => {
       try {
         if (this.sandboxBrokerSocket) {
-          const remote = await this.ensureRemoteSandbox(payload.spaceId);
+          const remote = await this.ensureRemoteSandbox(startingState, runId);
           if (this.state !== startingState) {
-            await callSandboxBroker(
-              this.sandboxBrokerSocket,
-              "/destroy-session",
-              { segment: this.workspaceSegment() },
-            ).catch(() => {});
+            if (this.sessionStopped()) {
+              await this.destroyRemoteSandbox(startingState, runId).catch(() => {});
+            }
             throw new Error("Session was destroyed during startup");
           }
           this.remoteSandbox = remote;
@@ -315,17 +501,27 @@ class LocalSandboxSession {
           }).app;
         }
 
-        this.state = {
+        const activeState: SandboxSessionState = {
           ...startingState,
           status: "active",
         };
+        this.ownerStore.save(this.workspaceSegment(), this.name, { ...activeState, runId });
+        this.state = activeState;
         return { ok: true, proxyToken };
       } catch (error) {
         if (this.state === startingState) {
-          this.state = null;
+          const stoppedState: SandboxSessionState = {
+            ...startingState,
+            status: "stopped",
+          };
+          this.ownerStore.save(this.workspaceSegment(), this.name, { ...stoppedState, runId });
+          this.state = stoppedState;
           this.proxyToken = null;
           this.sandboxApp = null;
           this.remoteSandbox = null;
+          if (this.sandboxBrokerSocket) {
+            await this.destroyRemoteSandbox(startingState, runId).catch(() => {});
+          }
         }
         throw error;
       }
@@ -367,14 +563,21 @@ class LocalSandboxSession {
     ) {
       throw new Error(SESSION_OWNER_CONFLICT_MESSAGE);
     }
-    if (this.state) this.state = { ...this.state, status: "stopped" };
+    if (this.state) {
+      const previousState = this.state;
+      const previousRunId = this.runId!;
+      const stoppedState: SandboxSessionState = { ...this.state, status: "stopped" };
+      this.ownerStore.save(this.workspaceSegment(), this.name, {
+        ...stoppedState,
+        runId: this.runId!,
+      });
+      this.state = stoppedState;
+      if (this.sandboxBrokerSocket) {
+        await this.destroyRemoteSandbox(previousState, previousRunId);
+      }
+    }
     this.sandboxApp = null;
     this.remoteSandbox = null;
-    if (this.sandboxBrokerSocket) {
-      await callSandboxBroker(this.sandboxBrokerSocket, "/destroy-session", {
-        segment: this.workspaceSegment(),
-      });
-    }
   }
 
   async forwardToContainer(
@@ -386,6 +589,7 @@ class LocalSandboxSession {
     }
     if (this.sandboxBrokerSocket) {
       const state = this.state;
+      const runId = this.runId!;
       const dispatch = async (remote: {
         socketPath: string;
         mcpAuthToken: string;
@@ -399,18 +603,42 @@ class LocalSandboxSession {
         } as UnixRequestInit);
       };
       if (!this.remoteSandbox) {
-        this.remoteSandbox = await this.ensureRemoteSandbox(state.spaceId);
+        const remote = await this.ensureRemoteSandbox(state, runId);
+        if (this.state !== state) {
+          if (this.sessionStopped()) {
+            await this.destroyRemoteSandbox(state, runId).catch(() => {});
+          }
+          return Response.json({ error: "Session is stopped" }, { status: 410 });
+        }
+        this.remoteSandbox = remote;
       }
       try {
-        return await dispatch(this.remoteSandbox);
+        const response = await dispatch(this.remoteSandbox);
+        if (this.state !== state) {
+          return Response.json({ error: "Session is stopped" }, { status: 410 });
+        }
+        return response;
       } catch {
+        if (this.state !== state) {
+          return Response.json({ error: "Session is stopped" }, { status: 410 });
+        }
         // Recover cleanly if a session's isolated sandbox process exited.
         const restarted = await this.ensureRemoteSandbox(
-          state.spaceId,
+          state,
+          runId,
           this.remoteSandbox.mcpAuthToken,
         );
+        if (this.state !== state) {
+          if (this.sessionStopped()) {
+            await this.destroyRemoteSandbox(state, runId).catch(() => {});
+          }
+          return Response.json({ error: "Session is stopped" }, { status: 410 });
+        }
         this.remoteSandbox = restarted;
-        return await dispatch(restarted);
+        const response = await dispatch(restarted);
+        return this.state === state
+          ? response
+          : Response.json({ error: "Session is stopped" }, { status: 410 });
       }
     }
     if (!this.sandboxApp) {
@@ -423,12 +651,15 @@ class LocalSandboxSession {
 
 export class LocalSandboxSessionNamespace {
   private sessions = new Map<string, LocalSandboxSession>();
+  private readonly ownerStore: LocalSessionOwnerStore;
 
   constructor(
     private readonly env: SandboxHostEnv,
     private readonly workspaceRoot: string,
     private readonly sandboxBrokerSocket?: string,
-  ) {}
+  ) {
+    this.ownerStore = new LocalSessionOwnerStore(workspaceRoot);
+  }
 
   idFromName(name: string): DurableObjectId {
     return new LocalDurableObjectId(name);
@@ -452,6 +683,7 @@ export class LocalSandboxSessionNamespace {
         id,
         this.env,
         this.workspaceRoot,
+        this.ownerStore,
         this.sandboxBrokerSocket,
       );
       this.sessions.set(name, session);

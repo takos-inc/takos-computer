@@ -342,6 +342,98 @@ test("forwardToContainer does not restart an already-healthy container", async (
   expect(container.startPorts.length).toEqual(startsBefore);
 });
 
+test("stopping during container restart retains the tombstone and refuses forwarding", async () => {
+  const ctx: HostContainerContext = { storage: new MemoryStorage() };
+  let releaseStart!: () => void;
+  let signalStart!: () => void;
+  const startGate = new Promise<void>((resolve) => { releaseStart = resolve; });
+  const startEntered = new Promise<void>((resolve) => { signalStart = resolve; });
+
+  class DelayedRestartContainer extends TestSandboxSessionContainer {
+    override async startAndWaitForPorts(ports?: number | number[]): Promise<void> {
+      if (this.startPorts.length > 0) {
+        signalStart();
+        await startGate;
+      }
+      await super.startAndWaitForPorts(ports);
+    }
+  }
+
+  const container = new DelayedRestartContainer(ctx, createEnv());
+  const { proxyToken } = await container.createSession(createPayload());
+  container.containerRunning = false;
+  container.containerStatus = "stopped";
+  const forward = container.forwardToContainer("/mcp", { method: "POST" });
+  await startEntered;
+  await container.destroySession();
+  releaseStart();
+
+  expect((await forward).status).toBe(410);
+  expect((await container.getSessionState())?.status).toBe("stopped");
+  expect(container.containerRunning).toBe(false);
+  expect(container.forwardedPaths).toEqual([]);
+  expect(await container.verifyProxyToken(proxyToken)).toMatchObject({ userId: "user-1" });
+
+  const restored = new DelayedRestartContainer(ctx, createEnv());
+  expect((await restored.getSessionState())?.status).toBe("stopped");
+  expect((await restored.forwardToContainer("/mcp")).status).toBe(410);
+});
+
+test("reuse racing with stop cannot restart or reactivate the session", async () => {
+  const ctx: HostContainerContext = { storage: new MemoryStorage() };
+  let releaseStart!: () => void;
+  let signalStart!: () => void;
+  const startGate = new Promise<void>((resolve) => { releaseStart = resolve; });
+  const startEntered = new Promise<void>((resolve) => { signalStart = resolve; });
+
+  class DelayedReuseContainer extends TestSandboxSessionContainer {
+    override async startAndWaitForPorts(ports?: number | number[]): Promise<void> {
+      if (this.startPorts.length > 0) {
+        signalStart();
+        await startGate;
+      }
+      await super.startAndWaitForPorts(ports);
+    }
+  }
+
+  const container = new DelayedReuseContainer(ctx, createEnv());
+  await container.createSession(createPayload());
+  container.containerRunning = false;
+  container.containerStatus = "stopped";
+  const reuse = container.createSession(createPayload());
+  await startEntered;
+  await container.destroySession();
+  releaseStart();
+  await expect(reuse).rejects.toThrow("modified during startup");
+  expect((await container.getSessionState())?.status).toBe("stopped");
+  expect(container.containerRunning).toBe(false);
+});
+
+test("fresh startup completing after stop cannot leave an orphan container", async () => {
+  const ctx: HostContainerContext = { storage: new MemoryStorage() };
+  let releaseStart!: () => void;
+  let signalStart!: () => void;
+  const startGate = new Promise<void>((resolve) => { releaseStart = resolve; });
+  const startEntered = new Promise<void>((resolve) => { signalStart = resolve; });
+
+  class DelayedFreshContainer extends TestSandboxSessionContainer {
+    override async startAndWaitForPorts(ports?: number | number[]): Promise<void> {
+      signalStart();
+      await startGate;
+      await super.startAndWaitForPorts(ports);
+    }
+  }
+
+  const container = new DelayedFreshContainer(ctx, createEnv());
+  const creation = container.createSession(createPayload());
+  await startEntered;
+  await container.destroySession();
+  releaseStart();
+  await expect(creation).rejects.toThrow("modified during startup");
+  expect((await container.getSessionState())?.status).toBe("stopped");
+  expect(container.containerRunning).toBe(false);
+});
+
 test("destroySession enforces expectedOwner and refuses cross-tenant teardown", async () => {
   const ctx: HostContainerContext = { storage: new MemoryStorage() };
   const container = new TestSandboxSessionContainer(ctx, createEnv());

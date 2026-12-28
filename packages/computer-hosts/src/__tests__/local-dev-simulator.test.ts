@@ -16,6 +16,8 @@ import {
   startLocalDevSandboxHost,
 } from "../local-dev-simulator.ts";
 import { makeTempDir, remove } from "./fs-helpers.ts";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 
 const HOST_AUTH_TOKEN = "test-host-token";
 const PUBLISHED_MCP_AUTH_TOKEN = "test-published-mcp-token";
@@ -230,6 +232,56 @@ test("local dev simulator preserves a stopped session for its original owner's r
     expect(restoredToken).not.toEqual(originalToken);
     expect(await session.verifyProxyToken(originalToken)).toBeNull();
     expect(await session.getSessionState()).toMatchObject({ userId: "user-a", spaceId: "space-1", status: "active" });
+  } finally {
+    await remove(workspaceRoot, { recursive: true });
+  }
+});
+
+test("local host restart retains workspace ownership and files", async () => {
+  const workspaceRoot = await makeTempDir({ prefix: "computer-restart-owner-" });
+  try {
+    const sessionId = "known-session";
+    const create = (host: ReturnType<typeof createLocalDevSandboxHost>, userId: string) =>
+      host.fetch(new Request("http://local/create", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${HOST_AUTH_TOKEN}` },
+        body: JSON.stringify({ sessionId, spaceId: "space-1", userId }),
+      }));
+    const firstHost = createLocalDevSandboxHost({ workspaceRoot, hostAuthToken: HOST_AUTH_TOKEN });
+    expect((await create(firstHost, "owner-a")).status).toBe(201);
+    const file = join(workspaceRoot, sessionWorkspaceSegment(sessionId), "retained.txt");
+    await writeFile(file, "private owner-a data");
+
+    // Reconstruct the volatile host namespace as happens after Docker restart.
+    const restarted = createLocalDevSandboxHost({ workspaceRoot, hostAuthToken: HOST_AUTH_TOKEN });
+    const stub = restarted.sandboxContainer.get(restarted.sandboxContainer.idFromName(sessionId));
+    expect(await stub.getSessionState()).toMatchObject({
+      userId: "owner-a", spaceId: "space-1", status: "stopped",
+    });
+    expect((await create(restarted, "owner-b")).status).toBe(409);
+    expect(await readFile(file, "utf8")).toBe("private owner-a data");
+    expect((await create(restarted, "owner-a")).status).toBe(201);
+    expect(await readFile(file, "utf8")).toBe("private owner-a data");
+  } finally {
+    await remove(workspaceRoot, { recursive: true });
+  }
+});
+
+test("local host retains orphaned workspaces without assigning a new owner", async () => {
+  const workspaceRoot = await makeTempDir({ prefix: "computer-orphan-owner-" });
+  try {
+    const sessionId = "pre-metadata-session";
+    const workspace = join(workspaceRoot, sessionWorkspaceSegment(sessionId));
+    await mkdir(workspace);
+    await writeFile(join(workspace, "retained.txt"), "unattributed data");
+    const host = createLocalDevSandboxHost({ workspaceRoot, hostAuthToken: HOST_AUTH_TOKEN });
+    const response = await host.fetch(new Request("http://local/create", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${HOST_AUTH_TOKEN}` },
+      body: JSON.stringify({ sessionId, spaceId: "space-1", userId: "new-owner" }),
+    }));
+    expect(response.status).not.toBe(201);
+    expect(await readFile(join(workspace, "retained.txt"), "utf8")).toBe("unattributed data");
   } finally {
     await remove(workspaceRoot, { recursive: true });
   }
@@ -642,6 +694,9 @@ test("LocalSandboxSession delegates to privilege-separated sandbox broker with p
     const { proxyToken } = await createRes.json() as { proxyToken: string };
     expect(brokerCalls).toHaveLength(1);
     expect(brokerCalls[0]!.path).toBe("/ensure-session");
+    expect(brokerCalls[0]!.body.principalId).toBe(JSON.stringify(["space-1", "user-1"]));
+    const runId = brokerCalls[0]!.body.runId;
+    expect(typeof runId).toBe("string");
     const sessionMcpToken = String(brokerCalls[0]!.body.mcpAuthToken ?? "");
     expect(sessionMcpToken.length).toBeGreaterThanOrEqual(32);
     // Per-session sandbox token must never reuse any control-plane token.
@@ -677,9 +732,106 @@ test("LocalSandboxSession delegates to privilege-separated sandbox broker with p
       "/ensure-session",
       "/destroy-session",
     ]);
+    expect(brokerCalls[1]!.body).toMatchObject({
+      principalId: JSON.stringify(["space-1", "user-1"]),
+      runId,
+    });
   } finally {
     brokerServer?.stop(true);
     sessionServer?.stop(true);
+    await remove(workspaceRoot, { recursive: true });
+  }
+});
+
+test("local broker recovery cannot retain a session stopped during ensure", async () => {
+  const workspaceRoot = await makeTempDir({ prefix: "computer-broker-stop-race-" });
+  const brokerSocket = join(workspaceRoot, "broker.sock");
+  const sessionSocket = join(workspaceRoot, "session.sock");
+  let releaseEnsure!: () => void;
+  let signalEnsure!: () => void;
+  const ensureGate = new Promise<void>((resolve) => { releaseEnsure = resolve; });
+  const ensureEntered = new Promise<void>((resolve) => { signalEnsure = resolve; });
+  let ensureCount = 0;
+  let destroyCount = 0;
+  let sessionServer: ReturnType<typeof Bun.serve> | undefined;
+  let brokerServer: ReturnType<typeof Bun.serve> | undefined;
+  try {
+    sessionServer = Bun.serve({
+      unix: sessionSocket,
+      fetch: () => Response.json({ ok: true }),
+    });
+    brokerServer = Bun.serve({
+      unix: brokerSocket,
+      async fetch(request) {
+        const path = new URL(request.url).pathname;
+        if (path === "/ensure-session") {
+          ensureCount++;
+          if (ensureCount === 2) {
+            signalEnsure();
+            await ensureGate;
+          }
+          return Response.json({ ok: true, socketPath: sessionSocket });
+        }
+        if (path === "/destroy-session") {
+          destroyCount++;
+          return Response.json({ ok: true });
+        }
+        return Response.json({ error: "unknown" }, { status: 404 });
+      },
+    });
+    const host = createLocalDevSandboxHost({ workspaceRoot, sandboxBrokerSocket: brokerSocket });
+    const stub = host.sandboxContainer.get(host.sandboxContainer.idFromName("race-session"));
+    await stub.createSession({ sessionId: "race-session", spaceId: "space-1", userId: "owner-a" });
+    sessionServer.stop(true);
+    sessionServer = undefined;
+    const forward = stub.forwardToContainer("/mcp", { method: "POST" });
+    await ensureEntered;
+    await stub.destroySession({ expectedOwner: { userId: "owner-a", spaceId: "space-1" } });
+    releaseEnsure();
+    expect((await forward).status).toBe(410);
+    expect((await stub.getSessionState())?.status).toBe("stopped");
+    expect(destroyCount).toBeGreaterThanOrEqual(2);
+  } finally {
+    releaseEnsure?.();
+    brokerServer?.stop(true);
+    sessionServer?.stop(true);
+    await remove(workspaceRoot, { recursive: true });
+  }
+});
+
+test("local host maps only typed broker busy errors to a generic conflict", async () => {
+  const workspaceRoot = await makeTempDir({ prefix: "computer-broker-busy-" });
+  const brokerSocket = join(workspaceRoot, "broker.sock");
+  let brokerServer: ReturnType<typeof Bun.serve> | undefined;
+  try {
+    brokerServer = Bun.serve({
+      unix: brokerSocket,
+      async fetch(request) {
+        const path = new URL(request.url).pathname;
+        if (path === "/destroy-session") return Response.json({ ok: true });
+        const body = await request.json() as { segment: string };
+        if (body.segment === sessionWorkspaceSegment("fault-session")) {
+          return Response.json({ code: "INTERNAL", error: "broker failure" }, { status: 500 });
+        }
+        return Response.json({ code: "HOST_BUSY", error: "foreign principal details" }, { status: 409 });
+      },
+    });
+    const host = createLocalDevSandboxHost({ workspaceRoot, sandboxBrokerSocket: brokerSocket, hostAuthToken: HOST_AUTH_TOKEN });
+    const response = await host.fetch(new Request("http://local/create", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${HOST_AUTH_TOKEN}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ sessionId: "busy-session", userId: "owner-b", spaceId: "space-b" }),
+    }));
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: "Sandbox host is busy" });
+    const fault = await host.fetch(new Request("http://local/create", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${HOST_AUTH_TOKEN}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ sessionId: "fault-session", userId: "owner-b", spaceId: "space-b" }),
+    }));
+    expect(fault.status).toBe(500);
+  } finally {
+    brokerServer?.stop(true);
     await remove(workspaceRoot, { recursive: true });
   }
 });

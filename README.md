@@ -76,6 +76,31 @@ docker compose --env-file deploy/docker/.env -f deploy/docker/compose.yml up -d 
 - Default service (`takos-computer`): builds the dashboard and runs host + GUI + sandbox MCP on `127.0.0.1:8788` (override with `TAKOS_COMPUTER_BIND_HOST` / `TAKOS_COMPUTER_PORT`) with persistent workspaces under `/data/workspaces`.
 - Standalone sandbox profile (`--profile standalone-sandbox`): builds `apps/sandbox/Dockerfile` directly and exposes `127.0.0.1:8080` (override with `SANDBOX_SERVICE_BIND_HOST` / `SANDBOX_SERVICE_PORT`).
 
+#### Persistent sessions and upgrades
+
+The combined Docker host shares a PID namespace. It can run multiple sessions
+for one space and user at a time. A request for another owner while the host
+is busy returns HTTP 409. Stop the current sessions before starting one for
+a different space or user. For simultaneous use by different owners,
+give each owner an isolated host with its own PID namespace, secrets and
+volume, or use per-session containers. A failed process cleanup keeps the
+session and its temporary files unavailable for reuse. The broker requires
+Linux pidfds and a Python runtime with pidfd signal support. Keep the
+default entrypoint as PID 1 in its own PID namespace. Host PID sharing,
+shared PID namespaces and an extra `--init` wrapper are unsupported.
+
+Before upgrading, stop active work and back up the entire workspace volume,
+including the hidden `.takos-host-meta` directory. Restore the volume and
+its host-owned metadata together, preserving numeric owners and permissions.
+The host checks the space, user and session generation again after a restart.
+Stopping a session retains its owner record.
+
+A legacy workspace with no verifiable owner record stays on disk and cannot
+be claimed by creating a session under the old name. Use a fresh session
+name or a separate volume. Recover old files offline only after verifying
+ownership from trusted records. Never copy a record between owners or
+change an orphan directory's owner to make the check pass.
+
 ### 3. Cloudflare Direct
 
 #### Option A — OpenTofu (`deploy/cloudflare/`) + Wrangler (`deploy/wrangler.sandbox-host.toml`)

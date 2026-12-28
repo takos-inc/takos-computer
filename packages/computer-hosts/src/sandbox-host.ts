@@ -56,6 +56,7 @@ import {
   assertSandboxSessionId,
   isPublishedScopedId,
   isSessionOwnerConflictError,
+  SandboxHostBusyError,
   PUBLISHED_MCP_SCOPE_PREFIX,
   publishedScopeNamespace,
   type CreateSandboxSessionPayload,
@@ -83,6 +84,9 @@ function errorResponse(
   c: { json: (data: unknown, status: number) => Response },
   err: unknown,
 ): Response {
+  if (err instanceof SandboxHostBusyError) {
+    return c.json({ error: err.message }, 409);
+  }
   return c.json(
     { error: err instanceof Error ? err.message : "Unknown error" },
     500,

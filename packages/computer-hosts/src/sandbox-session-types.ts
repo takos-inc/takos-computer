@@ -95,6 +95,13 @@ export interface DestroySandboxSessionOptions {
 export const SESSION_OWNER_CONFLICT_MESSAGE =
   "Session id already exists for a different owner";
 
+export class SandboxHostBusyError extends Error {
+  constructor() {
+    super("Sandbox host is busy");
+    this.name = "SandboxHostBusyError";
+  }
+}
+
 export function sessionMatchesExpectedOwner(
   state: { userId: string; spaceId: string },
   expectedOwner: SessionOwnerExpectation,

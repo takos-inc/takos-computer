@@ -109,9 +109,11 @@ export class SandboxSessionContainer
   private async persistSessionState(
     sessionState: SandboxSessionState,
   ): Promise<void> {
-    await this.ctx.storage.put(SESSION_STATE_STORAGE_KEY, sessionState);
+    // Publish the transition before yielding to storage I/O. A concurrent
+    // start must observe a stop immediately, not after the put resolves.
     this.sessionState = sessionState;
     this.sessionStateLoaded = true;
+    await this.ctx.storage.put(SESSION_STATE_STORAGE_KEY, sessionState);
   }
 
   private async clearPersistedSession(): Promise<void> {
@@ -129,6 +131,10 @@ export class SandboxSessionContainer
     if (!this.cachedTokens) return null;
     for (const token of this.cachedTokens.keys()) return token;
     return null;
+  }
+
+  private sessionStopped(): boolean {
+    return this.sessionState?.status === "stopped";
   }
 
   async createSession(
@@ -158,7 +164,9 @@ export class SandboxSessionContainer
         if (reusedToken) {
           // A reconstructed DO has fresh envVars even when its session persists.
           this.applyContainerEnv();
-          await this.ensureContainerStarted();
+          if (!await this.ensureContainerStarted(existing)) {
+            throw new Error("Session was modified during startup");
+          }
           return { ok: true, proxyToken: reusedToken, reused: true };
         }
       }
@@ -200,6 +208,7 @@ export class SandboxSessionContainer
       this.applyContainerEnv();
       await this.startAndWaitForPorts([8080]);
       if (this.sessionState !== sessionState) {
+        if (this.sessionStopped()) await this.destroy();
         throw new Error("Session was modified during startup");
       }
       const activeState: SandboxSessionState = {
@@ -211,6 +220,8 @@ export class SandboxSessionContainer
     } catch (error) {
       if (this.sessionState === sessionState) {
         await Promise.allSettled([this.clearPersistedSession(), this.destroy()]);
+      } else if (this.sessionStopped()) {
+        await this.destroy();
       }
       throw error;
     }
@@ -268,7 +279,10 @@ export class SandboxSessionContainer
    * this, a forward to a slept/crashed container hits a not-listening error and
    * the session is permanently broken (500) until an explicit destroy+recreate.
    */
-  private async ensureContainerStarted(): Promise<void> {
+  private async ensureContainerStarted(expected: SandboxSessionState): Promise<boolean> {
+    if (this.sessionState !== expected || expected.status === "stopped") {
+      return false;
+    }
     let healthy = false;
     try {
       healthy = this.container.running &&
@@ -276,16 +290,28 @@ export class SandboxSessionContainer
     } catch {
       healthy = false;
     }
-    if (healthy) return;
+    if (this.sessionState !== expected || this.sessionStopped()) {
+      return false;
+    }
+    if (healthy) return true;
     await this.startAndWaitForPorts([8080]);
+    if (this.sessionState !== expected || this.sessionStopped()) {
+      // A DELETE may have completed while the port readiness poll yielded.
+      // Do not resurrect its tombstone or retain an unindexed container.
+      if (!this.sessionState || this.sessionState.status === "stopped") {
+        await this.destroy();
+      }
+      return false;
+    }
     // The container was (re)started: reconcile a stale status so
     // getSessionState / computer_session_status stop reporting a dead session.
-    if (this.sessionState && this.sessionState.status !== "active") {
+    if (expected.status !== "active") {
       await this.persistSessionState({
-        ...this.sessionState,
+        ...expected,
         status: "active",
       });
     }
+    return this.sessionState?.status !== "stopped";
   }
 
   /** Forward an HTTP request to the container. */
@@ -297,8 +323,11 @@ export class SandboxSessionContainer
     if (!this.sessionState || this.sessionState.status === "stopped") {
       return Response.json({ error: "Session is stopped" }, { status: 410 });
     }
+    const expected = this.sessionState;
     this.applyContainerEnv();
-    await this.ensureContainerStarted();
+    if (!await this.ensureContainerStarted(expected) || this.sessionStopped()) {
+      return Response.json({ error: "Session is stopped" }, { status: 410 });
+    }
     this.renewActivityTimeout();
     const tcpPort = this.container.getTcpPort(8080);
     const request = new Request(`http://internal${path}`, init);
