@@ -28,9 +28,10 @@ WORKDIR /workspace
 
 COPY --from=builder /workspace /workspace
 
-# Run as non-root for security
+# Run as non-root for security; keep /workspace read-only (root:root) so
+# shell_exec commands cannot overwrite runtime code or command-supervisor.py.
 RUN groupadd -r sandbox && useradd -r -g sandbox -m sandbox && \
-    chown -R sandbox:sandbox /workspace && \
+    chown -R root:root /workspace && chmod -R a+rX,go-w /workspace && \
     mkdir -p /home/sandbox/workspace && chown sandbox:sandbox /home/sandbox/workspace
 USER sandbox
 

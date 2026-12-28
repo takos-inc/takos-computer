@@ -116,6 +116,15 @@ const OIDC_ISSUER_URL = "https://accounts.example.test";
 const OIDC_CLIENT_ID = "computer-client";
 const OIDC_CLIENT_SECRET = "computer-client-secret";
 const INSTALLATION_ID = "inst_computer";
+const SAME_ORIGIN = "https://sandbox-host.test";
+
+function guiOriginHeaders(cookie: string): Record<string, string> {
+  return {
+    Cookie: cookie,
+    Origin: SAME_ORIGIN,
+    "Sec-Fetch-Site": "same-origin",
+  };
+}
 
 function hostAuthHeaders(): Record<string, string> {
   return { Authorization: `Bearer ${HOST_AUTH_TOKEN}` };
@@ -897,7 +906,7 @@ test("sandbox host accepts GUI admin auth cookie for dashboard APIs", async () =
 
   const createResponse = await fetchWorker(env, "/gui/api/sandbox-create", {
     method: "POST",
-    headers: { "Content-Type": "application/json", Cookie: cookie },
+    headers: { "Content-Type": "application/json", ...guiOriginHeaders(cookie) },
     body: JSON.stringify({
       sessionId: "session-1",
       spaceId: "space-1",
@@ -938,7 +947,7 @@ test("sandbox host forces GUI session owner on create and rejects foreign sessio
   // client-supplied userId/spaceId are ignored and forced to the principal.
   const createResponse = await fetchWorker(env, "/gui/api/sandbox-create", {
     method: "POST",
-    headers: { "Content-Type": "application/json", Cookie: cookie },
+    headers: { "Content-Type": "application/json", ...guiOriginHeaders(cookie) },
     body: JSON.stringify({
       sessionId: "user-a-session",
       spaceId: "space-b",
@@ -963,7 +972,7 @@ test("sandbox host forces GUI session owner on create and rejects foreign sessio
   // A GUI caller cannot target a sessionId already owned by another principal.
   const clobber = await fetchWorker(env, "/gui/api/sandbox-create", {
     method: "POST",
-    headers: { "Content-Type": "application/json", Cookie: cookie },
+    headers: { "Content-Type": "application/json", ...guiOriginHeaders(cookie) },
     body: JSON.stringify({
       sessionId: "victim-session",
       spaceId: "space-a",
@@ -978,7 +987,7 @@ test("sandbox creation requires membership before touching funded resources", as
   const cookie = await mintGuiSessionCookie(env, { sub: "ordinary-user", appRole: undefined });
   const request = {
     method: "POST",
-    headers: { "Content-Type": "application/json", Cookie: cookie },
+    headers: { "Content-Type": "application/json", ...guiOriginHeaders(cookie) },
     body: JSON.stringify({ sessionId: "ordinary-session", userId: "forged", spaceId: "forged" }),
   };
   expect((await fetchWorker(env, "/gui/api/auth/me", { headers: { Cookie: cookie } })).status)
@@ -1009,7 +1018,7 @@ test("unbound OIDC sign-in retains creation denial until the operator opts in", 
   const cookie = await mintGuiSessionCookie(env, { sub: "unbound-user" }, { unbound: true });
   const request = {
     method: "POST",
-    headers: { "Content-Type": "application/json", Cookie: cookie },
+    headers: { "Content-Type": "application/json", ...guiOriginHeaders(cookie) },
     body: JSON.stringify({ sessionId: "unbound-session" }),
   };
   const me = await fetchWorker(env, "/gui/api/auth/me", { headers: { Cookie: cookie } });
@@ -1027,7 +1036,7 @@ test("matching app owners and members can create only their own sandbox", async 
     const cookie = await mintGuiSessionCookie(env, { sub: "member-user", appRole });
     expect((await fetchWorker(env, "/gui/api/sandbox-create", {
       method: "POST",
-      headers: { "Content-Type": "application/json", Cookie: cookie },
+      headers: { "Content-Type": "application/json", ...guiOriginHeaders(cookie) },
       body: JSON.stringify({ sessionId: "member-session", userId: "forged", spaceId: "forged" }),
     })).status).toBe(201);
     const state = await fetchWorker(env, "/gui/api/sandbox-session/member-session", {
@@ -1047,7 +1056,7 @@ test("legacy members can create only while the configured Workspace still matche
     env.APP_CAPSULE_ID = capsuleId;
     const request = {
       method: "POST",
-      headers: { "Content-Type": "application/json", Cookie: cookie },
+      headers: { "Content-Type": "application/json", ...guiOriginHeaders(cookie) },
       body: JSON.stringify({ sessionId: "legacy-session" }),
     };
     expect((await fetchWorker(env, "/gui/api/sandbox-create", request)).status).toBe(201);
@@ -1068,7 +1077,7 @@ test("sandbox host does not let a space-less GUI session forge spaceId", async (
   // (otherwise it would spoof TAKOS_SPACE_ID for the sandbox container).
   const createResponse = await fetchWorker(env, "/gui/api/sandbox-create", {
     method: "POST",
-    headers: { "Content-Type": "application/json", Cookie: cookie },
+    headers: { "Content-Type": "application/json", ...guiOriginHeaders(cookie) },
     body: JSON.stringify({
       sessionId: "user-a-session",
       spaceId: "space-victim",
@@ -1098,7 +1107,10 @@ test("sandbox host authorizes consistently when a stale admin cookie rides along
   // The user created a session through their valid OIDC GUI session.
   const createResponse = await fetchWorker(env, "/gui/api/sandbox-create", {
     method: "POST",
-    headers: { "Content-Type": "application/json", Cookie: sessionCookie },
+    headers: {
+      "Content-Type": "application/json",
+      ...guiOriginHeaders(sessionCookie),
+    },
     body: JSON.stringify({
       sessionId: "user-a-session",
       spaceId: "space-a",
@@ -1132,7 +1144,10 @@ test("sandbox host authorizes consistently when a stale admin cookie rides along
     "/gui/api/sandbox-session/user-a-session/mcp",
     {
       method: "POST",
-      headers: { "Content-Type": "application/json", Cookie: cookie },
+      headers: {
+        "Content-Type": "application/json",
+        ...guiOriginHeaders(cookie),
+      },
       body: JSON.stringify({ jsonrpc: "2.0", method: "process_list" }),
     },
   );
@@ -1149,7 +1164,7 @@ test("sandbox host atomically enforces and releases a per-principal session quot
   const create = (sessionId: string) =>
     fetchWorker(env, "/gui/api/sandbox-create", {
       method: "POST",
-      headers: { "Content-Type": "application/json", Cookie: cookie },
+      headers: { "Content-Type": "application/json", ...guiOriginHeaders(cookie) },
       body: JSON.stringify({ sessionId, spaceId: "space-a", userId: "user-a" }),
     });
 
@@ -1163,7 +1178,7 @@ test("sandbox host atomically enforces and releases a per-principal session quot
   const destroy = await fetchWorker(
     env,
     "/gui/api/sandbox-session/s1",
-    { method: "DELETE", headers: { Cookie: cookie } },
+    { method: "DELETE", headers: guiOriginHeaders(cookie) },
   );
   expect(destroy.status).toEqual(200);
   expect((await create("s3")).status).toEqual(201);
@@ -1285,7 +1300,7 @@ for (const caller of ["GUI", "admin"] as const) {
     const ownerCookie = await mintGuiSessionCookie(env, owner);
     const create = async (sub: string, spaceId: string) => {
       const headers = caller === "GUI"
-        ? { Cookie: await mintGuiSessionCookie(env, { sub, spaceId, appRole: "owner" }) }
+        ? guiOriginHeaders(await mintGuiSessionCookie(env, { sub, spaceId, appRole: "owner" }))
         : hostAuthHeaders();
       return fetchWorker(env, caller === "GUI" ? "/gui/api/sandbox-create" : "/create", {
         method: "POST",
@@ -1297,7 +1312,7 @@ for (const caller of ["GUI", "admin"] as const) {
 
     kv.failNextDelete = true;
     const destroy = () => fetchWorker(env, "/gui/api/sandbox-session/" + sessionId, {
-      method: "DELETE", headers: { Cookie: ownerCookie },
+      method: "DELETE", headers: guiOriginHeaders(ownerCookie),
     });
     expect((await destroy()).status).toBe(500);
     const stopped = structuredClone(states.get(sessionId));
@@ -1315,7 +1330,10 @@ for (const caller of ["GUI", "admin"] as const) {
     expect(states.get(sessionId)).toMatchObject({ userId: owner.sub, spaceId: owner.spaceId, status: "active" });
     const ownNewId = await fetchWorker(env, "/gui/api/sandbox-create", {
       method: "POST",
-      headers: { "Content-Type": "application/json", Cookie: await mintGuiSessionCookie(env, { sub: "user-b", spaceId: owner.spaceId, appRole: "owner" }) },
+      headers: {
+        "Content-Type": "application/json",
+        ...guiOriginHeaders(await mintGuiSessionCookie(env, { sub: "user-b", spaceId: owner.spaceId, appRole: "owner" })),
+      },
       body: JSON.stringify({ sessionId: "different-owner-new-id" }),
     });
     expect(ownNewId.status).toBe(201);
@@ -1334,7 +1352,7 @@ for (const stopped of [false, true]) {
     })).status).toBe(200);
     const cookie = await mintGuiSessionCookie(env, { sub: payload.userId, appRole: "owner" });
     const recreated = await fetchWorker(env, "/gui/api/sandbox-create", {
-      method: "POST", headers: { "Content-Type": "application/json", Cookie: cookie },
+      method: "POST", headers: { "Content-Type": "application/json", ...guiOriginHeaders(cookie) },
       body: JSON.stringify({ sessionId: payload.sessionId, userId: "forged", spaceId: "forged" }),
     });
     expect(recreated.status).toBe(201);
@@ -2116,7 +2134,7 @@ test("session create body admission retains GUI ownership at the limit", async (
   const { env } = createEnv({ appAuthRequired: true });
   const cookie = await mintGuiSessionCookie(env, { sub: "member-user", spaceId: "member-space", appRole: "member" });
   const response = await fetchWorker(env, "/gui/api/sandbox-create", {
-    method: "POST", headers: { Cookie: cookie, "Content-Type": "application/json" }, body: createBodyAtBytes(16384),
+    method: "POST", headers: { ...guiOriginHeaders(cookie), "Content-Type": "application/json" }, body: createBodyAtBytes(16384),
   });
   expect(response.status).toBe(201);
   const readback = await fetchWorker(env, "/gui/api/sandbox-session/body-limit-session", { headers: { Cookie: cookie } });
@@ -2128,7 +2146,7 @@ test("session create body admission preserves authentication and membership befo
   const cookie = await mintGuiSessionCookie(env, { sub: "ordinary-user", appRole: undefined });
   const requests: { headers: Record<string, string>; status: number }[] = [
     { headers: { "Content-Length": "16385", "Content-Type": "application/json" }, status: 401 },
-    { headers: { "Content-Length": "16385", "Content-Type": "application/json", Cookie: cookie }, status: 403 },
+    { headers: { "Content-Length": "16385", "Content-Type": "application/json", ...guiOriginHeaders(cookie) }, status: 403 },
   ];
   for (const { headers, status } of requests) {
     const source = measuredBody([createBodyAtBytes(16385)]);
@@ -2211,4 +2229,482 @@ test("GUI auth safeReturnTo rejects backslash and prefix-confusion paths and GUI
       expect(res.headers.get("location")).toBe("/gui/api/auth/login?return_to=%2Fgui");
     }
   });
+});
+
+test("admin deletion of published-MCP sessions does not clobber GUI SESSION_INDEX entries and releases published quota", async () => {
+  const { env, kv } = createEnv({ appAuthRequired: true });
+  env.MAX_SANDBOX_SESSIONS_PER_PRINCIPAL = "1";
+
+  // Victim GUI user creates a live session with logical id `shared-logical`.
+  const victimCookie = await mintGuiSessionCookie(env, {
+    sub: "victim-user",
+    spaceId: "victim-space",
+    appRole: "member",
+  });
+  const victimCreate = await fetchWorker(env, "/gui/api/sandbox-create", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...guiOriginHeaders(victimCookie),
+    },
+    body: JSON.stringify({ sessionId: "shared-logical" }),
+  });
+  expect(victimCreate.status).toBe(201);
+  const victimIndexedBefore = await kv.get("session:victim-user:shared-logical", {
+    type: "json",
+  }) as SandboxSessionState;
+  expect(victimIndexedBefore).toMatchObject({
+    sessionId: "shared-logical",
+    userId: "victim-user",
+    spaceId: "victim-space",
+    status: "active",
+  });
+
+  // Published-MCP caller creates a pmcp-scoped session reusing the victim's
+  // user_id and logical session_id, saturating the published quota (cap = 1).
+  const mcpCall = (name: string, args: Record<string, unknown>) =>
+    fetchWorker(env, "/mcp", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...publishedMcpAuthHeaders(),
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: name,
+        method: "tools/call",
+        params: { name, arguments: args },
+      }),
+    });
+
+  const pmcpCreate = await mcpCall("computer_session_create", {
+    session_id: "shared-logical",
+    user_id: "victim-user",
+    space_id: "attacker-space",
+  });
+  expect(pmcpCreate.status).toBe(200);
+  expect((await pmcpCreate.json() as { error?: unknown }).error).toBeUndefined();
+
+  // Published quota is now saturated at 1.
+  const overLimit = await mcpCall("computer_session_create", {
+    session_id: "second-session",
+  });
+  expect(
+    (await overLimit.json() as { error?: { message: string } }).error?.message,
+  ).toContain("Active sandbox session limit reached");
+
+  // Admin lists sessions and deletes the published-MCP scoped session.
+  const listRes = await fetchWorker(env, "/gui/api/sandbox-sessions", {
+    headers: hostAuthHeaders(),
+  });
+  const listBody = await listRes.json() as { sessions: SandboxSessionState[] };
+  const pmcpEntry = listBody.sessions.find((s) =>
+    s.sessionId.startsWith("pmcp-") && s.sessionId.endsWith(":shared-logical")
+  );
+  expect(pmcpEntry).toBeDefined();
+
+  // Even if KV delete fails transiently once, the tombstone must target the
+  // scoped pmcp-* key, never the victim's un-scoped GUI session entry.
+  kv.failNextDelete = true;
+  const firstDelete = await fetchWorker(
+    env,
+    `/gui/api/sandbox-session/${encodeURIComponent(pmcpEntry!.sessionId)}`,
+    { method: "DELETE", headers: hostAuthHeaders() },
+  );
+  expect(firstDelete.status).toBe(500);
+  expect(
+    await kv.get("session:victim-user:shared-logical", { type: "json" }),
+  ).toEqual(victimIndexedBefore);
+  expect(
+    await kv.get(`session:victim-user:${pmcpEntry!.sessionId}`, { type: "json" }),
+  ).toMatchObject({
+    sessionId: pmcpEntry!.sessionId,
+    status: "stopped",
+  });
+
+  // Retry succeeds, removes only the scoped key, preserves victim's entry, and
+  // releases the published quota so a replacement published session succeeds.
+  const secondDelete = await fetchWorker(
+    env,
+    `/session/${encodeURIComponent(pmcpEntry!.sessionId)}`,
+    { method: "DELETE", headers: hostAuthHeaders() },
+  );
+  expect(secondDelete.status).toBe(200);
+  expect(
+    await kv.get(`session:victim-user:${pmcpEntry!.sessionId}`, { type: "json" }),
+  ).toBeNull();
+  expect(
+    await kv.get("session:victim-user:shared-logical", { type: "json" }),
+  ).toEqual(victimIndexedBefore);
+
+  // Also ensure deleting a published session whose logical id doesn't exist in
+  // GUI does not inject an orphaned un-scoped ghost key.
+  const ghostCreate = await mcpCall("computer_session_create", {
+    session_id: "ghost-check",
+    user_id: "victim-user",
+    space_id: "attacker-space",
+  });
+  expect((await ghostCreate.json() as { error?: unknown }).error).toBeUndefined();
+  const afterList = await (await fetchWorker(env, "/gui/api/sandbox-sessions", {
+    headers: hostAuthHeaders(),
+  })).json() as { sessions: SandboxSessionState[] };
+  const ghostEntry = afterList.sessions.find((s) =>
+    s.sessionId.endsWith(":ghost-check")
+  );
+  expect(ghostEntry).toBeDefined();
+  const ghostDelete = await fetchWorker(
+    env,
+    `/session/${encodeURIComponent(ghostEntry!.sessionId)}`,
+    { method: "DELETE", headers: hostAuthHeaders() },
+  );
+  expect(ghostDelete.status).toBe(200);
+  expect(await kv.get("session:victim-user:ghost-check", { type: "json" })).toBeNull();
+
+  // Published quota was released again, admitting another published session.
+  const replacement = await mcpCall("computer_session_create", {
+    session_id: "post-release-ok",
+  });
+  expect((await replacement.json() as { error?: unknown }).error).toBeUndefined();
+});
+
+test("createSession TOCTOU race across quota RPC returns 409 and never destroys winning tenant's DO", async () => {
+  const { env, kv, quota } = createEnv({ appAuthRequired: true });
+  env.MAX_SANDBOX_SESSIONS_PER_PRINCIPAL = "1";
+
+  // Build an owner-enforcing DO stub per id and synchronize two callers right
+  // at the cross-DO quota reservation window so both observe existing === null.
+  const doStates = new Map<string, SandboxSessionState>();
+  let destroyAttempts = 0;
+  env.SANDBOX_CONTAINER = {
+    idFromName(name: string) {
+      return name;
+    },
+    get(id: string) {
+      return {
+        getSessionState() {
+          return Promise.resolve(doStates.get(id) ?? null);
+        },
+        createSession(payload: CreateSandboxSessionPayload) {
+          const existing = doStates.get(id);
+          if (
+            existing &&
+            (existing.userId !== payload.userId ||
+              existing.spaceId !== payload.spaceId)
+          ) {
+            return Promise.reject(
+              new Error("Session id already exists for a different owner"),
+            );
+          }
+          doStates.set(id, {
+            ...payload,
+            status: "active",
+            createdAt: "2026-12-28T00:00:00.000Z",
+          });
+          return Promise.resolve({ ok: true, proxyToken: `tok-${payload.userId}` });
+        },
+        destroySession() {
+          destroyAttempts++;
+          const existing = doStates.get(id);
+          if (existing) doStates.set(id, { ...existing, status: "stopped" });
+          return Promise.resolve();
+        },
+      };
+    },
+  } as unknown as SandboxHostEnv["SANDBOX_CONTAINER"];
+
+  let arrived = 0;
+  let releaseBarrier!: () => void;
+  const barrier = new Promise<void>((resolve) => {
+    releaseBarrier = resolve;
+  });
+  const baseQuota = quota;
+  env.SANDBOX_QUOTA = {
+    idFromName(name: string) {
+      return baseQuota.idFromName(name);
+    },
+    get(id: { toString(): string }) {
+      const inner = baseQuota.get(id);
+      return {
+        async reserve(sessionId: string, limit: number) {
+          if (sessionId === "raced-session") {
+            arrived++;
+            if (arrived === 2) releaseBarrier();
+            await barrier;
+          }
+          return await inner.reserve(sessionId, limit);
+        },
+        release: inner.release,
+      };
+    },
+  } as unknown as SandboxHostEnv["SANDBOX_QUOTA"];
+
+  const cookieA = await mintGuiSessionCookie(env, {
+    sub: "user-a",
+    spaceId: "space-a",
+    appRole: "member",
+  });
+  const cookieB = await mintGuiSessionCookie(env, {
+    sub: "user-b",
+    spaceId: "space-b",
+    appRole: "member",
+  });
+
+  const [resA, resB] = await Promise.all([
+    fetchWorker(env, "/gui/api/sandbox-create", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...guiOriginHeaders(cookieA),
+      },
+      body: JSON.stringify({ sessionId: "raced-session" }),
+    }),
+    fetchWorker(env, "/gui/api/sandbox-create", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...guiOriginHeaders(cookieB),
+      },
+      body: JSON.stringify({ sessionId: "raced-session" }),
+    }),
+  ]);
+
+  expect([resA.status, resB.status].sort()).toEqual([201, 409]);
+  expect(destroyAttempts).toBe(0);
+  const winnerUserId = resA.status === 201 ? "user-a" : "user-b";
+  const loserCookie = resA.status === 201 ? cookieB : cookieA;
+  expect(doStates.get("raced-session")).toMatchObject({
+    userId: winnerUserId,
+    status: "active",
+  });
+  expect(
+    await kv.get(`session:${winnerUserId}:raced-session`, { type: "json" }),
+  ).toMatchObject({ userId: winnerUserId, status: "active" });
+
+  // The losing user's speculative quota reservation was released, so they can
+  // still create their own distinct session under cap = 1.
+  const loserOwn = await fetchWorker(env, "/gui/api/sandbox-create", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...guiOriginHeaders(loserCookie),
+    },
+    body: JSON.stringify({ sessionId: "loser-own-session" }),
+  });
+  expect(loserOwn.status).toBe(201);
+});
+
+test("GUI mutations enforce same-origin/Fetch-Metadata CSRF and application/json Content-Type", async () => {
+  const { env, doNames, mcpCalls, sessionCalls } = createEnv({
+    appAuthRequired: true,
+  });
+  const guiCookie = await mintGuiSessionCookie(env, {
+    sub: "victim-user",
+    spaceId: "victim-space",
+    appRole: "member",
+  });
+  const adminCookie = `takos_computer_admin_token=${encodeURIComponent(HOST_AUTH_TOKEN)}`;
+
+  // Pre-create a victim session for MCP / DELETE CSRF checks.
+  const setup = await fetchWorker(env, "/gui/api/sandbox-create", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...guiOriginHeaders(guiCookie),
+    },
+    body: JSON.stringify({ sessionId: "victim-s1" }),
+  });
+  expect(setup.status).toBe(201);
+  const doCountAfterSetup = doNames.length;
+
+  for (const cookie of [guiCookie, adminCookie]) {
+    // 1. Same-site cross-origin text/plain POST to sandbox-create is blocked.
+    const sameSiteCreate = await fetchWorker(env, "/gui/api/sandbox-create", {
+      method: "POST",
+      headers: {
+        Cookie: cookie,
+        Origin: "https://sibling-evil.sandbox-host.test",
+        "Sec-Fetch-Site": "same-site",
+        "Content-Type": "text/plain",
+      },
+      body: JSON.stringify({
+        sessionId: "csrf-session",
+        userId: "victim-user",
+        spaceId: "victim-space",
+      }),
+    });
+    expect(sameSiteCreate.status).toBe(403);
+
+    // 2. Opaque sandboxed iframe Origin: null is blocked.
+    const opaqueOriginCreate = await fetchWorker(env, "/gui/api/sandbox-create", {
+      method: "POST",
+      headers: {
+        Cookie: cookie,
+        Origin: "null",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        sessionId: "csrf-null",
+        userId: "victim-user",
+        spaceId: "victim-space",
+      }),
+    });
+    expect(opaqueOriginCreate.status).toBe(403);
+
+    // 3. Missing both Origin and Sec-Fetch-Site on cookie mutation is blocked.
+    const missingOriginCreate = await fetchWorker(env, "/gui/api/sandbox-create", {
+      method: "POST",
+      headers: {
+        Cookie: cookie,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        sessionId: "csrf-missing",
+        userId: "victim-user",
+        spaceId: "victim-space",
+      }),
+    });
+    expect(missingOriginCreate.status).toBe(403);
+
+    // 4. Same-site cross-origin text/plain POST to MCP forward is blocked.
+    const sameSiteMcp = await fetchWorker(
+      env,
+      "/gui/api/sandbox-session/victim-s1/mcp",
+      {
+        method: "POST",
+        headers: {
+          Cookie: cookie,
+          Origin: "https://sibling-evil.sandbox-host.test",
+          "Sec-Fetch-Site": "same-site",
+          "Content-Type": "text/plain",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "shell_exec", arguments: { command: "id" } },
+        }),
+      },
+    );
+    expect(sameSiteMcp.status).toBe(403);
+
+    // 5. Same-origin text/plain POST (CORS-simple media type) returns 415.
+    const textPlainCreate = await fetchWorker(env, "/gui/api/sandbox-create", {
+      method: "POST",
+      headers: {
+        ...guiOriginHeaders(cookie),
+        "Content-Type": "text/plain; charset=utf-8",
+      },
+      body: JSON.stringify({
+        sessionId: "text-plain-session",
+        userId: "victim-user",
+        spaceId: "victim-space",
+      }),
+    });
+    expect(textPlainCreate.status).toBe(415);
+
+    const textPlainMcp = await fetchWorker(
+      env,
+      "/gui/api/sandbox-session/victim-s1/mcp",
+      {
+        method: "POST",
+        headers: {
+          ...guiOriginHeaders(cookie),
+          "Content-Type": "text/plain",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/list",
+        }),
+      },
+    );
+    expect(textPlainMcp.status).toBe(415);
+
+    // 6. Cross-origin DELETE is blocked.
+    const crossOriginDelete = await fetchWorker(
+      env,
+      "/gui/api/sandbox-session/victim-s1",
+      {
+        method: "DELETE",
+        headers: {
+          Cookie: cookie,
+          Origin: "https://sibling-evil.sandbox-host.test",
+          "Sec-Fetch-Site": "same-site",
+        },
+      },
+    );
+    expect(crossOriginDelete.status).toBe(403);
+  }
+
+  // Zero side effects reached DOs or container MCP during CSRF/415 probes.
+  // CSRF-rejected requests never even call idFromName; only the two same-origin
+  // text/plain MCP probes resolved the target stub during auth before 415.
+  expect(doNames.filter((name) => name !== "victim-s1")).toEqual([]);
+  expect(doNames.length).toBe(doCountAfterSetup + 2);
+  expect(sessionCalls).toEqual({ create: 1, destroy: 0 });
+  expect(mcpCalls).toEqual([]);
+
+  // Logout CSRF: cross-origin and headerless POST /gui/api/auth/logout blocked;
+  // same-origin POST succeeds and clears session cookie.
+  const crossLogout = await fetchWorker(env, "/gui/api/auth/logout", {
+    method: "POST",
+    headers: {
+      Cookie: guiCookie,
+      Origin: "https://sibling-evil.sandbox-host.test",
+      "Sec-Fetch-Site": "same-site",
+    },
+  });
+  expect(crossLogout.status).toBe(403);
+  expect(crossLogout.headers.get("set-cookie")).toBeNull();
+
+  const headerlessLogout = await fetchWorker(env, "/gui/api/auth/logout", {
+    method: "POST",
+  });
+  expect(headerlessLogout.status).toBe(403);
+
+  const sameOriginLogout = await fetchWorker(env, "/gui/api/auth/logout", {
+    method: "POST",
+    headers: guiOriginHeaders(guiCookie),
+  });
+  expect(sameOriginLogout.status).toBe(200);
+  expect(sameOriginLogout.headers.get("set-cookie")).toContain(
+    "takos_computer_session=;",
+  );
+
+  // Positive control: charset parameter on application/json is accepted, and
+  // BASE_URL overrides the canonical origin cleanly.
+  env.BASE_URL = "https://computer.acme.test";
+  const wrongOriginForBase = await fetchWorker(env, "/gui/api/sandbox-create", {
+    method: "POST",
+    headers: {
+      Cookie: guiCookie,
+      Origin: SAME_ORIGIN,
+      "Content-Type": "application/json; charset=utf-8",
+    },
+    body: JSON.stringify({ sessionId: "wrong-base-origin" }),
+  });
+  expect(wrongOriginForBase.status).toBe(403);
+
+  const matchingBaseOrigin = await fetchWorker(env, "/gui/api/sandbox-create", {
+    method: "POST",
+    headers: {
+      Cookie: guiCookie,
+      Origin: "https://computer.acme.test",
+      "Sec-Fetch-Site": "same-origin",
+      "Content-Type": "application/json; charset=utf-8",
+    },
+    body: JSON.stringify({ sessionId: "matching-base-origin" }),
+  });
+  expect(matchingBaseOrigin.status).toBe(201);
+
+  // Published /mcp and /session/:id/mcp also reject text/plain with 415.
+  const publishedTextPlain = await fetchWorker(env, "/mcp", {
+    method: "POST",
+    headers: {
+      ...publishedMcpAuthHeaders(),
+      "Content-Type": "text/plain",
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+  });
+  expect(publishedTextPlain.status).toBe(415);
 });

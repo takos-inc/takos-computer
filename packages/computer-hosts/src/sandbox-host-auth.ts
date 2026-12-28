@@ -25,6 +25,7 @@
 
 import type { Context } from "hono";
 import {
+  enforceGuiSameOriginMutation,
   type GuiSession,
   guiAppAuthRequired,
   parseCookie,
@@ -134,6 +135,25 @@ export function isTrustedTakosRoutedRequest(c: AppContext): boolean {
 
 export function isGuiPath(pathname: string): boolean {
   return pathname === "/gui" || pathname.startsWith("/gui/");
+}
+
+function hasExplicitProgrammaticAuthHeader(c: AppContext): boolean {
+  const authHeader = c.req.header("Authorization");
+  if (authHeader?.startsWith("Bearer ") && authHeader.slice("Bearer ".length).trim()) {
+    return true;
+  }
+  return Boolean(c.req.header("X-Proxy-Token")?.trim());
+}
+
+export function enforceGuiSameOriginCsrf(c: AppContext): Response | null {
+  const url = new URL(c.req.url);
+  if (!isGuiPath(url.pathname)) return null;
+  const isLogout = url.pathname === "/gui/api/auth/logout";
+  return enforceGuiSameOriginMutation(c.req.raw, c.env, {
+    isTrustedRouted: isTrustedTakosRoutedRequest(c),
+    hasProgrammaticAuth: hasExplicitProgrammaticAuthHeader(c),
+    requireOriginWithoutCookie: isLogout,
+  });
 }
 
 export function extractBearerToken(c: AppContext): string | null {

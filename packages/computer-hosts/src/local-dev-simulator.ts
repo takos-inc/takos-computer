@@ -1,6 +1,9 @@
 import {
   createSandboxServiceApp,
   protectProcessFromSameUidInspection,
+  hardenProcessDumpable,
+  readEnvConfigFromFd,
+  scrubControlPlaneSecretsFromEnv,
 } from "@takos-computer/sandbox-service";
 import worker, { type SandboxSessionContainer } from "./sandbox-host.ts";
 import { constantTimeEqual } from "@takos-computer/common/crypto";
@@ -12,11 +15,14 @@ import type {
 import { generateProxyToken } from "./proxy-token.ts";
 import { mkdir } from "node:fs/promises";
 import process from "node:process";
-import type {
-  CreateSandboxSessionPayload,
-  SandboxHostEnv,
-  SandboxSessionState,
-  SandboxSessionTokenInfo,
+import {
+  type CreateSandboxSessionPayload,
+  type DestroySandboxSessionOptions,
+  type SandboxHostEnv,
+  type SandboxSessionState,
+  type SandboxSessionTokenInfo,
+  SESSION_OWNER_CONFLICT_MESSAGE,
+  sessionMatchesExpectedOwner,
 } from "./sandbox-session-types.ts";
 import type { SessionQuotaRpc } from "./session-quota.ts";
 
@@ -68,6 +74,7 @@ type WorkerFetch = (
 
 export interface LocalDevSimulatorOptions {
   workspaceRoot?: string;
+  sandboxBrokerSocket?: string;
   hostAuthToken?: string;
   publishedMcpAuthToken?: string;
   mcpAuthToken?: string;
@@ -152,6 +159,30 @@ class LocalDurableObjectId implements DurableObjectId {
   }
 }
 
+type UnixRequestInit = RequestInit & { unix?: string };
+
+async function callSandboxBroker<T>(
+  brokerSocket: string,
+  path: "/ensure-session" | "/destroy-session",
+  payload: Record<string, unknown>,
+): Promise<T> {
+  const response = await fetch(`http://localhost${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    unix: brokerSocket,
+  } as UnixRequestInit);
+  const body = await response.json().catch(() => ({})) as Record<string, unknown>;
+  if (!response.ok) {
+    throw new Error(
+      typeof body.error === "string"
+        ? body.error
+        : `Sandbox broker error (${response.status})`,
+    );
+  }
+  return body as T;
+}
+
 class LocalSandboxSession {
   readonly id: DurableObjectId;
   readonly name: string;
@@ -159,11 +190,17 @@ class LocalSandboxSession {
   private proxyToken: string | null = null;
   private sandboxApp: ReturnType<typeof createSandboxServiceApp>["app"] | null =
     null;
+  private remoteSandbox: { socketPath: string; mcpAuthToken: string } | null =
+    null;
+  private pendingCreate:
+    | Promise<{ ok: true; proxyToken: string; reused?: boolean }>
+    | null = null;
 
   constructor(
     id: DurableObjectId,
     private readonly env: SandboxHostEnv,
     private readonly workspaceRoot: string,
+    private readonly sandboxBrokerSocket?: string,
   ) {
     this.id = id;
     this.name = id.toString();
@@ -178,37 +215,130 @@ class LocalSandboxSession {
     );
   }
 
+  private workspaceSegment(): string {
+    return sessionWorkspaceSegment(this.id.name ?? this.id.toString());
+  }
+
+  private async ensureRemoteSandbox(
+    spaceId: string,
+    existingToken?: string,
+  ): Promise<{ socketPath: string; mcpAuthToken: string }> {
+    const brokerSocket = this.sandboxBrokerSocket!;
+    const mcpAuthToken = existingToken ?? generateProxyToken();
+    const res = await callSandboxBroker<{ ok: true; socketPath: string }>(
+      brokerSocket,
+      "/ensure-session",
+      {
+        segment: this.workspaceSegment(),
+        mcpAuthToken,
+        takosApiUrl: this.env.TAKOS_API_URL,
+        takosSpaceId: spaceId,
+      },
+    );
+    return { socketPath: res.socketPath, mcpAuthToken };
+  }
+
   async createSession(
     payload: CreateSandboxSessionPayload,
+    options: { force?: boolean } = {},
   ): Promise<{ ok: true; proxyToken: string; reused?: boolean }> {
-    // Keep the same live connection and ShellManager, as the real DO does.
-    // Rebuilding the app would forget running commands and revoke its token.
-    if (
-      this.state && this.state.status !== "stopped" &&
-      this.state.userId === payload.userId &&
-      this.state.spaceId === payload.spaceId &&
-      this.proxyToken && this.sandboxApp
-    ) {
-      return { ok: true, proxyToken: this.proxyToken, reused: true };
+    const existing = this.state;
+    if (existing && !options.force) {
+      const ownerChanged = existing.userId !== payload.userId ||
+        existing.spaceId !== payload.spaceId;
+      if (ownerChanged) {
+        // Mirror SandboxSessionContainer: refuse re-homing live, starting, or
+        // stopped tombstones onto a different owner.
+        throw new Error(SESSION_OWNER_CONFLICT_MESSAGE);
+      }
+      if (existing.status !== "stopped") {
+        if (this.pendingCreate) {
+          const started = await this.pendingCreate;
+          return { ok: true, proxyToken: started.proxyToken, reused: true };
+        }
+        // Keep the same live connection and ShellManager, as the real DO does.
+        // Rebuilding the app would forget running commands and revoke its token.
+        if (this.proxyToken && (this.sandboxApp || this.remoteSandbox)) {
+          return { ok: true, proxyToken: this.proxyToken, reused: true };
+        }
+      }
     }
-    const sessionWorkspace = `${this.workspaceRoot}/${
-      sessionWorkspaceSegment(this.id.name ?? this.id.toString())
-    }`;
-    await mkdir(sessionWorkspace, { recursive: true });
 
-    this.sandboxApp = createSandboxServiceApp({
-      serviceName: "local-sandbox",
-      workspaceRoot: sessionWorkspace,
-      mcpAuthToken: this.env.MCP_AUTH_TOKEN,
-    }).app;
+    if (existing && options.force && this.sandboxBrokerSocket) {
+      await callSandboxBroker(this.sandboxBrokerSocket, "/destroy-session", {
+        segment: this.workspaceSegment(),
+      }).catch(() => {});
+      this.remoteSandbox = null;
+    }
 
-    this.proxyToken = generateProxyToken();
-    this.state = {
+    // Claim ownership synchronously before any await (mkdir / broker RPC) so
+    // concurrent createSession calls for the same sessionId cannot race past
+    // the ownerChanged guard above.
+    const proxyToken = generateProxyToken();
+    const startingState: SandboxSessionState = {
       ...payload,
-      status: "active",
+      status: "starting",
       createdAt: new Date().toISOString(),
     };
-    return { ok: true, proxyToken: this.proxyToken };
+    this.state = startingState;
+    this.proxyToken = proxyToken;
+    this.sandboxApp = null;
+    this.remoteSandbox = null;
+
+    const startPromise = (async (): Promise<
+      { ok: true; proxyToken: string; reused?: boolean }
+    > => {
+      try {
+        if (this.sandboxBrokerSocket) {
+          const remote = await this.ensureRemoteSandbox(payload.spaceId);
+          if (this.state !== startingState) {
+            await callSandboxBroker(
+              this.sandboxBrokerSocket,
+              "/destroy-session",
+              { segment: this.workspaceSegment() },
+            ).catch(() => {});
+            throw new Error("Session was destroyed during startup");
+          }
+          this.remoteSandbox = remote;
+        } else {
+          const sessionWorkspace = `${this.workspaceRoot}/${
+            this.workspaceSegment()
+          }`;
+          await mkdir(sessionWorkspace, { recursive: true });
+          if (this.state !== startingState) {
+            throw new Error("Session was destroyed during startup");
+          }
+          this.sandboxApp = createSandboxServiceApp({
+            serviceName: "local-sandbox",
+            workspaceRoot: sessionWorkspace,
+            mcpAuthToken: this.env.MCP_AUTH_TOKEN,
+          }).app;
+        }
+
+        this.state = {
+          ...startingState,
+          status: "active",
+        };
+        return { ok: true, proxyToken };
+      } catch (error) {
+        if (this.state === startingState) {
+          this.state = null;
+          this.proxyToken = null;
+          this.sandboxApp = null;
+          this.remoteSandbox = null;
+        }
+        throw error;
+      }
+    })();
+
+    this.pendingCreate = startPromise;
+    try {
+      return await startPromise;
+    } finally {
+      if (this.pendingCreate === startPromise) {
+        this.pendingCreate = null;
+      }
+    }
   }
 
   verifyProxyToken(
@@ -229,22 +359,65 @@ class LocalSandboxSession {
     return Promise.resolve(this.state);
   }
 
-  destroySession(): Promise<void> {
+  async destroySession(options?: DestroySandboxSessionOptions): Promise<void> {
+    if (
+      this.state &&
+      options?.expectedOwner &&
+      !sessionMatchesExpectedOwner(this.state, options.expectedOwner)
+    ) {
+      throw new Error(SESSION_OWNER_CONFLICT_MESSAGE);
+    }
     if (this.state) this.state = { ...this.state, status: "stopped" };
     this.sandboxApp = null;
-    return Promise.resolve();
+    this.remoteSandbox = null;
+    if (this.sandboxBrokerSocket) {
+      await callSandboxBroker(this.sandboxBrokerSocket, "/destroy-session", {
+        segment: this.workspaceSegment(),
+      });
+    }
   }
 
-  forwardToContainer(path: string, init?: RequestInit): Promise<Response> {
-    if (
-      !this.state || this.state.status === "stopped" || !this.sandboxApp
-    ) {
-      return Promise.resolve(
-        Response.json({ error: "Session not found" }, { status: 404 }),
-      );
+  async forwardToContainer(
+    path: string,
+    init?: RequestInit,
+  ): Promise<Response> {
+    if (!this.state || this.state.status === "stopped") {
+      return Response.json({ error: "Session not found" }, { status: 404 });
+    }
+    if (this.sandboxBrokerSocket) {
+      const state = this.state;
+      const dispatch = async (remote: {
+        socketPath: string;
+        mcpAuthToken: string;
+      }) => {
+        const headers = new Headers(init?.headers);
+        headers.set("Authorization", `Bearer ${remote.mcpAuthToken}`);
+        return await fetch(`http://localhost${path}`, {
+          ...init,
+          headers,
+          unix: remote.socketPath,
+        } as UnixRequestInit);
+      };
+      if (!this.remoteSandbox) {
+        this.remoteSandbox = await this.ensureRemoteSandbox(state.spaceId);
+      }
+      try {
+        return await dispatch(this.remoteSandbox);
+      } catch {
+        // Recover cleanly if a session's isolated sandbox process exited.
+        const restarted = await this.ensureRemoteSandbox(
+          state.spaceId,
+          this.remoteSandbox.mcpAuthToken,
+        );
+        this.remoteSandbox = restarted;
+        return await dispatch(restarted);
+      }
+    }
+    if (!this.sandboxApp) {
+      return Response.json({ error: "Session not found" }, { status: 404 });
     }
     const request = new Request(`http://local-sandbox${path}`, init);
-    return Promise.resolve(this.sandboxApp.fetch(request));
+    return await this.sandboxApp.fetch(request);
   }
 }
 
@@ -254,6 +427,7 @@ export class LocalSandboxSessionNamespace {
   constructor(
     private readonly env: SandboxHostEnv,
     private readonly workspaceRoot: string,
+    private readonly sandboxBrokerSocket?: string,
   ) {}
 
   idFromName(name: string): DurableObjectId {
@@ -274,7 +448,12 @@ export class LocalSandboxSessionNamespace {
     const name = id.name ?? id.toString();
     let session = this.sessions.get(name);
     if (!session) {
-      session = new LocalSandboxSession(id, this.env, this.workspaceRoot);
+      session = new LocalSandboxSession(
+        id,
+        this.env,
+        this.workspaceRoot,
+        this.sandboxBrokerSocket,
+      );
       this.sessions.set(name, session);
     }
     return bridgeLocalSessionStub(session);
@@ -374,6 +553,7 @@ export function createLocalDevSandboxHost(
   const sandboxContainer = new LocalSandboxSessionNamespace(
     env,
     options.workspaceRoot ?? DEFAULT_LOCAL_WORKSPACE_ROOT,
+    options.sandboxBrokerSocket,
   );
   env.SANDBOX_CONTAINER = bridgeLocalSandboxNamespace(sandboxContainer);
   const sessionQuota = new LocalSessionQuotaNamespace();
@@ -454,6 +634,7 @@ export interface SimulatorRuntimeConfig {
   hostname: string;
   port: number;
   workspaceRoot: string;
+  sandboxBrokerSocket?: string;
   hostAuthToken: string;
   publishedMcpAuthToken: string;
   mcpAuthToken: string;
@@ -513,6 +694,7 @@ export function resolveSimulatorRuntimeConfig(
     hostname,
     port,
     workspaceRoot,
+    sandboxBrokerSocket: optionalEnv(env.TAKOS_COMPUTER_SANDBOX_BROKER_SOCKET),
     hostAuthToken,
     publishedMcpAuthToken,
     mcpAuthToken,
@@ -600,11 +782,18 @@ export function sessionWorkspaceSegment(value: string): string {
 }
 
 if (import.meta.main) {
-  const config = resolveSimulatorRuntimeConfig(process.env);
+  const fdConfig = readEnvConfigFromFd("TAKOS_COMPUTER_CONFIG_FD");
+  const config = resolveSimulatorRuntimeConfig(fdConfig ?? process.env);
+  // Keep control-plane secrets out of process.env and disable dumpability once
+  // runtime config is loaded into closure memory.
+  scrubControlPlaneSecretsFromEnv();
+  hardenProcessDumpable();
+
   const started = startLocalDevSandboxHost({
     hostname: config.hostname,
     port: config.port,
     workspaceRoot: config.workspaceRoot,
+    sandboxBrokerSocket: config.sandboxBrokerSocket,
     hostAuthToken: config.hostAuthToken,
     publishedMcpAuthToken: config.publishedMcpAuthToken,
     mcpAuthToken: config.mcpAuthToken,

@@ -502,10 +502,12 @@ async function ensurePublishedMcpSession(
     );
   }
 
+  let createdFreshSession = false;
   try {
     // Store the logical sessionId in the session state/proxy token so the
     // caller-facing id is preserved; the DO is addressed by the scoped id.
-    await stub.createSession({ sessionId, spaceId, userId });
+    const created = await stub.createSession({ sessionId, spaceId, userId });
+    createdFreshSession = !created.reused;
     const state = await stub.getSessionState() ?? {
       sessionId,
       spaceId,
@@ -516,14 +518,20 @@ async function ensurePublishedMcpSession(
     await indexPublishedMcpSession(c, scopedId, state);
     return { stub, state, sessionId };
   } catch (error) {
-    try {
-      await stub.destroySession();
-      const kv = c.env.SESSION_INDEX;
-      if (!kv) throw new Error("SESSION_INDEX is not configured");
-      await unindexSession(kv, { userId, sessionId: scopedId });
-      await releaseSessionQuota(c.env, quotaPrincipal, scopedId);
-    } catch {
-      // Preserve the reservation until an idempotent retry completes cleanup.
+    if (createdFreshSession) {
+      try {
+        await stub.destroySession({ expectedOwner: { userId, spaceId } });
+        const kv = c.env.SESSION_INDEX;
+        if (!kv) throw new Error("SESSION_INDEX is not configured");
+        await unindexSession(kv, { userId, sessionId: scopedId });
+        await releaseSessionQuota(c.env, quotaPrincipal, scopedId);
+      } catch {
+        // Preserve the reservation until an idempotent retry completes cleanup.
+      }
+    } else if (reservation.created) {
+      await releaseSessionQuota(c.env, quotaPrincipal, scopedId).catch(
+        () => {},
+      );
     }
     throw error;
   }

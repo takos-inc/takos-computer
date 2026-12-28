@@ -1,11 +1,16 @@
 # Self-hosted Docker image for Takos Computer (host worker + dashboard GUI +
-# embedded sandbox service). Uses the same pinned Bun 1.3.14 base and developer
-# toolset as apps/sandbox/Dockerfile, running non-root with persistent session
-# workspaces under /data/workspaces.
+# privilege-separated per-session sandbox services). Uses the same pinned
+# Bun 1.3.14 base and developer toolset as apps/sandbox/Dockerfile, with
+# persistent session workspaces under /data/workspaces.
 #
-# Note: Unlike Cloudflare Workers + Containers (which allocates a separate
-# container per session), this single-container image runs session workspaces
-# inside one container boundary — suitable for local/private self-hosting.
+# Privilege separation:
+# - PID 1 (container-entrypoint.py) scrubs secrets from /proc/1/environ, sets
+#   PR_SET_DUMPABLE=0, runs the HTTP control plane as non-root `takos-host`
+#   (receiving secrets only over a closed-after-read pipe FD), and spawns each
+#   sandbox session's sandbox-service under its own isolated non-root UID
+#   (20000..59999) with a mode-0700 workspace and read-only /workspace code.
+# - Unlike Cloudflare Workers + Containers (which allocates a separate microVM
+#   per session), all sessions still share one container kernel.
 #
 # Build from repository root:
 #   docker build -f deploy/docker/Dockerfile -t takos-computer .
@@ -40,12 +45,13 @@ WORKDIR /workspace
 
 COPY --from=builder /workspace /workspace
 
-RUN groupadd -r sandbox && useradd -r -g sandbox -m sandbox && \
-    chown -R sandbox:sandbox /workspace && \
-    mkdir -p /data/workspaces /home/sandbox/workspace && \
-    chown -R sandbox:sandbox /data /home/sandbox/workspace
-
-USER sandbox
+RUN groupadd -r takos-host && useradd -r -g takos-host -d /nonexistent -s /usr/sbin/nologin takos-host && \
+    groupadd -r sandbox && useradd -r -g sandbox -m sandbox && \
+    chown -R root:root /workspace && chmod -R a+rX,go-w /workspace && \
+    mkdir -p /data/workspaces /home/sandbox/workspace /run/takos-computer /tmp/takos-sessions && \
+    chown root:root /data /data/workspaces /run/takos-computer /tmp/takos-sessions && \
+    chmod 0711 /data/workspaces /run/takos-computer /tmp/takos-sessions && \
+    chown -R sandbox:sandbox /home/sandbox/workspace
 
 ENV HOST=0.0.0.0 \
     PORT=8788 \
@@ -57,4 +63,4 @@ VOLUME ["/data/workspaces"]
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD bun -e 'fetch("http://127.0.0.1:" + (process.env.PORT || 8788) + "/healthz").then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))'
 
-CMD ["bun", "packages/computer-hosts/src/local-dev-simulator.ts"]
+CMD ["python3", "-I", "-S", "-u", "/workspace/packages/computer-hosts/src/container-entrypoint.py"]
